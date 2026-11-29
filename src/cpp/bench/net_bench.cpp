@@ -2361,7 +2361,7 @@ int main(int argc, char** argv)
     const double mps = static_cast<double>(msgs) / secs;
     std::printf(
         "RESULT impl=%s transport=%s size=%zu conns=%d active=%d msgs_per_s=%.0f mb_per_s=%.1f p50_us=%.1f "
-        "p99_us=%.1f srv_cpu_pct=%.0f msgs_per_iter=%.1f drops_per_s=%.0f srv_sock_drops_per_s=%.0f "
+        "p99_us=%.1f srv_cpu_pct=%.2f msgs_per_iter=%.1f drops_per_s=%.0f srv_sock_drops_per_s=%.0f "
         "max_lag_us=%.0f srv_rx_bytes_per_msg=%.1f dgram_in_per_msg=%.2f dgram_out_per_msg=%.2f delay_ms=%d "
         "rate=%.1f p90_us=%.1f p999_us=%.1f max_us=%.1f setup_s=%.2f reuse_port=%s io_threads=%zu\n",
         o.impl.c_str(),
@@ -2395,6 +2395,6 @@ int main(int argc, char** argv)
                 static_cast<unsigned long long>(connected_at_end),
                 static_cast<unsigned long long>(replied_connections));
     if (has_extra) // 第二个服务端线程（主循环）的 CPU 占用，单独一行以免打乱 RESULT 的固定字段
-        std::printf("EXTRA main_cpu_pct=%.0f\n", (extra1 - extra0) / secs * 100.0);
+        std::printf("EXTRA main_cpu_pct=%.2f\n", (extra1 - extra0) / secs * 100.0);
     return 0;
 }
