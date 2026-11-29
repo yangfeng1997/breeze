@@ -169,10 +169,26 @@ inline int CountEntries(const char* dir)
     return n;
 }
 
+// TSan 在进程里第一次 pthread_create 时才懒启动自己的后台线程，之后常驻到进程结束。
+// 不先把它拉起来，第一个 LeakCheck 作用域里创建的线程会连带它一起被算成“线程泄漏”（tsan 预设下 4 个用例因此 abort）。
+// 只预热运行时自己的线程，不放宽任何泄漏判定。
+inline void WarmUpSanitizerRuntime()
+{
+#if defined(__SANITIZE_THREAD__)
+    static const bool warmed = (std::thread([] {}).join(), true);
+    (void)warmed;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+    static const bool warmed = (std::thread([] {}).join(), true);
+    (void)warmed;
+#endif
+#endif
+}
+
 // 作用域前后打开的 fd 数与线程数必须相同：没有 fd / 线程泄漏。线程退出到内核回收有一点延迟，所以析构时等一等。
 struct LeakCheck
 {
-    int fds = CountEntries("/proc/self/fd");
+    int fds = (WarmUpSanitizerRuntime(), CountEntries("/proc/self/fd"));
     int threads = CountEntries("/proc/self/task");
     ~LeakCheck()
     {
