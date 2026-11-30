@@ -700,6 +700,13 @@ add_test(NAME configgen_py_test
 add_test(NAME includes_test
   COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/../../tools/check_includes.py ${CMAKE_SOURCE_DIR})
 
+# 网络库分层：epoll / poll 的头、位、系统调用只准出现在各自后端目录，协议核心与 loop 不直接收发（脚本头注释有规则与例外）。
+# 先跑自检，确认规则本身没有悄悄失效；再扫生产源码。
+add_test(NAME net_layering_selftest
+  COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/../../tools/check_net_layering.py --selftest)
+add_test(NAME net_layering_test
+  COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/../../tools/check_net_layering.py ${CMAKE_SOURCE_DIR})
+
 add_executable(common_config_test ${KERNEL_DIR}/common_config_test.cpp)
 target_link_libraries(common_config_test PRIVATE breeze_config_schemas)
 # 测试读仓库里真实的 config/common.yaml 与 config/env/*.yaml
