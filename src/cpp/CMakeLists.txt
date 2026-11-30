@@ -88,7 +88,8 @@ set(URI_DIR base/uri)
 set(FSM_DIR base/fsm)
 set(NET_DIR base/net)
 # net 的目录只用来按概念归类，不做访问控制：loop/（事件循环：EventLoop / EventLoopGroup、连接表、
-# IPollable、统计）、socket/（UniqueFd、Endpoint 与 sockaddr 互转、按协议族建 socket）、endpoint/（地址与对端信息）、
+# 统计）、io/（fd 就绪事件的平台接缝：IEventBackend / IFdWatcher / EventSource / StreamDriver，io/epoll/ 与 io/poll/ 是两个后端）、
+# socket/（UniqueFd、Endpoint 与 sockaddr 互转、按协议族建 socket）、endpoint/（地址与对端信息）、
 # codec/（分帧）、connection/（连接及其回调 / 句柄 / 选项，INetServer / INetClient）、stream/（TCP / UDS 共用的字节流：
 # 服务端 / 客户端基类，以及 Acceptor / Connector / StreamConnection 等实现）、tcp/、uds/、rudp/（每种传输一个目录：
 # 端点、选项、服务端、客户端，以及各自专有的 socket 选项 / 会话 / 票据）。stream、rudp 的实现文件比公开文件多，放在各自的

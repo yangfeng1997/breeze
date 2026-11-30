@@ -84,7 +84,7 @@ void TestPostBeforeRun()
     CHECK(WaitUntil([&] { return n.load() == 10; }));
 }
 
-// 任务里再投递任务，链很长（远超每轮 4 批 × 64 的上限）：剩下的留给下一轮，loop 不能在还有任务时睡着。
+// 任务里再投递任务，链很长（远超每轮 1 + kMaxExtraTaskBatches 批 × 64 的上限）：剩下的留给下一轮，loop 不能在还有任务时睡着。
 void TestPostFromTaskChain()
 {
     EventLoopThread lt;
