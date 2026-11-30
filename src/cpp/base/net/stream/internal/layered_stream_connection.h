@@ -30,7 +30,6 @@ public:
 
 private:
     friend class StreamConnection; // Create 里 new
-    friend class StreamDriver;     // Dispatch 调 HandleRead / HandleWrite 与基类的 Closed / OnHangup / OnSocketError
 
     LayeredStreamConnection(EventLoop& loop,
                             UniqueFd fd,

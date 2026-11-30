@@ -12,7 +12,7 @@
      别的代码只认 Poller，不认识具体实现。
   4. 协议核心与 loop 不直接收发：stream_connection.* / plain_stream_connection.h / layered_stream_connection.* / event_loop.*
      里不许出现 ::read / ::readv / ::recv / ::send / ::sendmsg / ::shutdown / ::accept(4) / ::connect / ::write 这类直接调用，
-     收发经 StreamDriver。平台 socket 辅助代码（socket/、stream/internal/stream_socket.*、fd_passing 等）与测试不受限。
+     收发经 sock::（socket/socket_io.h）。平台 socket 辅助代码（socket/、stream/internal/stream_socket.*、fd_passing 等）与测试不受限。
 
 不扫描：*_test.cpp、base/net/testing/、fuzz/ 目录、bench/。
 例外清单（EXCEPTIONS）逐项写明理由；没有例外时保持为空，不要为了通过而放宽规则。
@@ -116,7 +116,7 @@ def check_text(rel: str, text: str) -> list[str]:
     if not starts_with_any(rel, POLLER_HEADER_ALLOWED):
         report("poller-include", POLLER_INCLUDE_RE, "具体 Poller 头只准被 Poller 的实现自己与 loop/poller.cpp 引用")
     if rel in CORE_FILES:
-        report("raw-io", RAW_IO_RE, "协议核心与 loop 不直接收发，经 StreamDriver")
+        report("raw-io", RAW_IO_RE, "协议核心与 loop 不直接收发，经 sock::（socket/socket_io.h）")
     return problems
 
 
@@ -157,8 +157,8 @@ SELFTEST_GOOD = [
     ("base/net/loop/poller/epoll_poller.cpp", "#include <sys/epoll.h>\nint f() { return ::epoll_wait(1, nullptr, 0, 0); }\n"),
     ("base/net/loop/poller/poll_poller.cpp", "int f(struct pollfd* p) { return ::poll(p, 1, 0); }\n"),
     ("base/net/loop/poller.cpp", '#include "base/net/loop/poller/epoll_poller.h"\n'),
-    # 协议核心里调用 driver 的同名成员不算（不是 :: 全局调用）
-    ("base/net/stream/internal/stream_connection.cpp", "void g() { driver_.Read(nullptr, 0); driver_.Send(nullptr, 0, 0); }\n"),
+    # 协议核心里调用 sock:: 封装不算（不是 :: 全局调用）
+    ("base/net/stream/internal/stream_connection.cpp", "void g() { sock::Read(1, nullptr, 0); sock::Send(1, nullptr, 0, 0); }\n"),
     ("base/net/stream/internal/stream_connection.cpp", "void g() { sock::Accept(1, a, b); stream.write(1); }\n"),
     # 非核心文件的平台 socket 辅助代码不受 raw-io 限制
     ("base/net/stream/internal/stream_socket.cpp", "int f(int fd) { return ::connect(fd, nullptr, 0); }\n"),

@@ -64,13 +64,13 @@ LayeredStreamConnection::LayeredStreamConnection(EventLoop& loop,
     , layer_(std::move(layer))
     , encodes_payload_(encodes_payload)
 {
-    driver_.Bind<LayeredStreamConnection, &LayeredStreamConnection::OnEvents>(this);
+    channel_ = Channel::Of<LayeredStreamConnection, &LayeredStreamConnection::OnEvents>(this);
     Set(Flag::LayerHandshaking); // 层的握手在 Establish → OnEstablish 里开始，完成时由 HandleLayerStatus 清掉这一位
 }
 
-// ---- 事件分发：与 PlainStreamConnection 相同（原来是逐字相同的两份函数体），由 StreamDriver::Dispatch 实现 ----
+// ---- 事件分发：与 PlainStreamConnection 相同，由 StreamConnection::DispatchEvents 实现 ----
 
-void LayeredStreamConnection::OnEvents(std::uint32_t events) { driver_.Dispatch(*this, events); }
+void LayeredStreamConnection::OnEvents(std::uint32_t events) { DispatchEvents<LayeredStreamConnection>(events); }
 
 void LayeredStreamConnection::OnEstablish()
 {
@@ -115,7 +115,7 @@ void LayeredStreamConnection::FlushWireBestEffort()
         const std::span<const std::byte> wire = layer_->PendingWire();
         if (wire.empty())
             return;
-        const ssize_t n = driver_.Send(wire.data(), wire.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+        const ssize_t n = sock::Send(fd_.get(), wire.data(), wire.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
         if (n <= 0)
             return;
         LoopStats::Bump(loop_.stats().bytes_out, static_cast<std::uint64_t>(n));
@@ -145,7 +145,7 @@ void LayeredStreamConnection::HandleRead()
 {
     static thread_local std::byte buf[kReadBytes];
 
-    const ssize_t n = driver_.Read(buf, sizeof(buf));
+    const ssize_t n = sock::Read(fd_.get(), buf, sizeof(buf));
     if (n < 0)
     {
         if (errno != EAGAIN && errno != EWOULDBLOCK)
@@ -248,7 +248,7 @@ void LayeredStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads
         LoopStats::Bump(loop_.stats().messages_out);
     }
     FlushWire(); // 整段一次 send；写不完它自己注册 EPOLLOUT
-    if (state_ != State::Disconnected && !output_queue_.empty() && !driver_.want_write())
+    if (state_ != State::Disconnected && !output_queue_.empty() && !want_write_)
         SetWriteInterest(true);
 }
 
@@ -349,7 +349,7 @@ void LayeredStreamConnection::FlushWire()
         const std::span<const std::byte> wire = layer_->PendingWire();
         if (wire.empty())
             return;
-        const ssize_t n = driver_.Send(wire.data(), wire.size(), MSG_NOSIGNAL);
+        const ssize_t n = sock::Send(fd_.get(), wire.data(), wire.size(), MSG_NOSIGNAL);
         if (n < 0)
         {
             if (errno == EINTR)
@@ -435,7 +435,7 @@ SendResult LayeredStreamConnection::SendImpl(std::span<const std::byte> payload,
     p.header_len = static_cast<std::uint8_t>(header_len);
     p.payload = owned != nullptr ? std::move(*owned) : SharedBuffer::CopyFrom(payload);
     p.consumed_bytes = consumed;
-    if (!driver_.want_write())
+    if (!want_write_)
         SetWriteInterest(true);
     LoopStats::Bump(loop_.stats().messages_out);
     return SendResult::Ok;
@@ -471,7 +471,7 @@ void LayeredStreamConnection::WriteRaw(std::span<const std::byte> bytes)
     p.header_len = 0;
     p.payload = SharedBuffer::CopyFrom(bytes);
     p.consumed_bytes = consumed;
-    if (!Has(Flag::LayerHandshaking) && !driver_.want_write())
+    if (!Has(Flag::LayerHandshaking) && !want_write_)
         SetWriteInterest(true);
 }
 
