@@ -35,7 +35,7 @@
 #include "base/net/connection/connection_options.h"
 #include "base/net/connection/send_result.h"
 #include "base/net/endpoint/peer_info.h"
-#include "base/net/io/event_source.h"
+#include "base/net/io/stream_driver.h"
 #include "base/net/loop/connection_table.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/stream/internal/handshake_observer_interface.h"
@@ -197,6 +197,10 @@ protected:
     {
         return state_ == State::Disconnecting ? CloseReason::LocalClose : CloseReason::PeerClosed;
     }
+    // StreamDriver::Dispatch 需要的核心钩子：driver 只管把就绪事件翻译成这几个调用，关闭策略仍是核心的事。
+    bool Closed() const noexcept { return state_ == State::Disconnected; }
+    void OnHangup() { CloseWith(PeerCloseReason(), 0); }
+    void OnSocketError(int err) { CloseWith(CloseReason::IoError, err != 0 ? err : EIO); }
     // ReasonPinned 置位时，PeerClosed / LocalClose 收尾会换成记下的原因与 code（其它原因，比如 IoError，照常）。
     void CloseWith(CloseReason reason, int sys_errno);
     // ICodecHost::CloseAfterFlush 的实现。
@@ -223,11 +227,11 @@ protected:
     // 成员顺序是性能决定的：每条消息都碰的热字段集中在前（两条缓存行内），冷的（对端信息、句柄、上下文、定时器、关闭原因）放后面。
     // 10 万连接时每连接多碰一条缓存行就是可测量的代价（docs/网络库设计.md §9.1 / §9.3）。改动时用 sizeof 与 offsetof
     // 核对。新增状态一律放冷区（末尾），子类也不得在热区加字段。
-    // event_source_ 紧跟 vptr：分发每个事件都先读它，放在第一条缓存行里不多碰一条线；它占 16 字节，其后的热字段整体后移 16，
-    // 热区仍然是 [0, 128)（in_ 偏移由 72 变为 88，见 stream_connection.cpp 的 static_assert）。由叶子类的构造函数绑定到自己的 OnEvents。
-    EventSource event_source_;
+    // driver_（fd、事件源、是否登记、是否关注可写）紧跟 vptr：分发每个事件都先读它的事件源，放在第一条缓存行里不多碰一条线。
+    // 它占 24 字节，原来的 event_source_(16) + fd_(4，补齐 8) + 两个标志正好是这个数，其后的热字段偏移与拆出之前完全一致：
+    // 热区仍然是 [0, 128)，in_ 偏移 88（见 stream_connection.cpp 的 static_assert）。由叶子类的构造函数绑定到自己的 OnEvents。
+    StreamDriver driver_;
     EventLoop& loop_;
-    UniqueFd fd_;
     IConnectionHandler& handler_;
     std::unique_ptr<IFrameCodec> codec_;
     ConnectionTable::Slot& slot_; // 热字段（状态、pending_bytes）在连接表里，别的线程不碰本对象就能读
@@ -235,9 +239,7 @@ protected:
     const std::uint32_t idle_timeout_ms_; // 0 = 不参加空闲检测
     const std::uint64_t high_water_;
     State state_ = State::Connected;
-    bool registered_ = false;         // 是否已登记到 epoll
-    bool want_write_ = false;         // epoll 里是否带 EPOLLOUT
-    bool paused_ = false;             // PauseRead 生效中（epoll 里不带 EPOLLIN）
+    bool paused_ = false;             // PauseRead 生效中（关注事件里不带 POLLIN）
     bool idle_registered_ = false;    // 在 EventLoop 的空闲检测里登记过
     bool notified_connected_ = false; // 回调过 OnConnected 才会回调 OnClosed
     Buffer in_;

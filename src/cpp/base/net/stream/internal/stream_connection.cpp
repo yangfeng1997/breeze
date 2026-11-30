@@ -74,26 +74,6 @@ int MapHandshakeErrno(CloseReason r, int sys_errno) noexcept
     }
 }
 
-// 返回写出的字节数（0 = 内核缓冲满了）；出错返回 -1，errno 有效。
-// 用 sendmsg + MSG_NOSIGNAL 而不是 writev：对端已关闭时 writev 会向进程发 SIGPIPE，库不该替使用方改信号处置。
-ssize_t SendIov(int fd, iovec* iov, int cnt)
-{
-    msghdr msg{};
-    msg.msg_iov = iov;
-    msg.msg_iovlen = static_cast<std::size_t>(cnt);
-    for (;;)
-    {
-        const ssize_t n = ::sendmsg(fd, &msg, MSG_NOSIGNAL);
-        if (n >= 0)
-            return n;
-        if (errno == EINTR)
-            continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK)
-            return 0;
-        return -1;
-    }
-}
-
 } // namespace
 
 StreamConnection* StreamConnection::Create(EventLoop& loop,
@@ -109,8 +89,8 @@ StreamConnection* StreamConnection::Create(EventLoop& loop,
     // 热区布局守卫：在 in_ 之前插成员会让热字段整体后移，每条消息多碰缓存行（docs/网络库设计.md §9.1 / §9.3），
     // 而测试都能过、只有 10 万连接的压测才看得出来。带虚函数的类用 offsetof 是 conditionally-supported，
     // clang / gcc 默认警告，这里局部关掉；写在成员函数里是因为要访问私有成员。新增状态放冷区（末尾），不动这个数。
-    // 72 → 88：在 vptr 之后插入 16 字节的 event_source_（分发每个事件先读它，放第一条缓存行里），其后热字段整体后移 16；
-    // 热区仍是 [0, 128)：out_ 在 [120, 128)，peer_ 从 128 起（冷区）。布局冻结见实施记录的基线表。
+    // 72 → 88：在 vptr 之后放 24 字节的 driver_（事件源 16 + fd + 两个标志，分发每个事件先读它，放第一条缓存行里），
+    // 其后热字段整体后移 16；热区仍是 [0, 128)：out_ 在 [120, 128)，peer_ 从 128 起（冷区）。布局冻结见实施记录的基线表。
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
@@ -177,7 +157,7 @@ PlainStreamConnection::PlainStreamConnection(EventLoop& loop,
                                              ConnectionHandle handle)
     : StreamConnection(loop, std::move(fd), std::move(peer), handler, std::move(codec), options, slot, slot_index, handle)
 {
-    event_source_ = EventSource::Of<PlainStreamConnection, &PlainStreamConnection::OnEvents>(this);
+    driver_.Bind<PlainStreamConnection, &PlainStreamConnection::OnEvents>(this);
 }
 
 StreamConnection::StreamConnection(EventLoop& loop,
@@ -189,8 +169,8 @@ StreamConnection::StreamConnection(EventLoop& loop,
                                    ConnectionTable::Slot& slot,
                                    std::uint32_t slot_index,
                                    ConnectionHandle handle)
-    : loop_(loop)
-    , fd_(std::move(fd))
+    : driver_(std::move(fd))
+    , loop_(loop)
     , handler_(handler)
     , codec_(std::move(codec))
     , slot_(slot)
@@ -210,15 +190,14 @@ StreamConnection::~StreamConnection() = default;
 bool StreamConnection::Establish()
 {
     loop_.AssertInLoopThread();
-    if (const int err = loop_.watcher()->Watch(fd_.get(), POLLIN | POLLRDHUP, event_source_); err != 0)
+    if (const int err = driver_.Attach(*loop_.watcher()); err != 0)
     {
-        LOG_WARN("epoll_ctl(ADD) 失败 fd={} errno={}，只关闭这条新连接", fd_.get(), err);
+        LOG_WARN("epoll_ctl(ADD) 失败 fd={} errno={}，只关闭这条新连接", driver_.fd(), err);
         state_ = State::Disconnected;
         slot_.state.store(ConnectionTable::State::Disconnected, std::memory_order_release);
         loop_.QueueClose(slot_index_); // 没回调过 OnConnected，回收时也就不会有 OnClosed
         return false;
     }
-    registered_ = true;
     if (idle_timeout_ms_ != 0)
     {
         loop_.RegisterIdle(slot_index_, idle_timeout_ms_);
@@ -274,29 +253,9 @@ void StreamConnection::HandshakeSourceDone(Flag source)
         NotifyConnected();
 }
 
-// ---- 事件分发：HUP（无 IN）→ ERR → IN/RDHUP → OUT ----
+// ---- 事件分发：HUP（无 IN）→ ERR → IN/RDHUP → OUT，由 StreamDriver::Dispatch 实现 ----
 
-void PlainStreamConnection::OnEvents(std::uint32_t events)
-{
-    // 同一轮里本连接可能已经在别的回调里被关闭：对象还在（延后销毁），但不再处理任何事件。
-    if (state_ == State::Disconnected)
-        return;
-    if ((events & POLLHUP) && !(events & POLLIN))
-    {
-        CloseWith(PeerCloseReason(), 0);
-        return;
-    }
-    if (events & POLLERR)
-    {
-        const int err = sock::GetSocketError(fd_.get());
-        CloseWith(CloseReason::IoError, err != 0 ? err : EIO);
-        return;
-    }
-    if (events & (POLLIN | POLLRDHUP))
-        HandleRead();
-    if (state_ != State::Disconnected && (events & POLLOUT))
-        HandleWrite();
-}
+void PlainStreamConnection::OnEvents(std::uint32_t events) { driver_.Dispatch(*this, events); }
 
 // ---- 读：水平触发，每次就绪只 read 一次 ----
 
@@ -355,12 +314,7 @@ void PlainStreamConnection::HandleRead()
 {
     static thread_local std::byte buf[kReadBytes];
 
-    ssize_t n;
-    do
-    {
-        n = ::read(fd_.get(), buf, sizeof(buf));
-    } while (n < 0 && errno == EINTR);
-
+    const ssize_t n = driver_.Read(buf, sizeof(buf));
     if (n < 0)
     {
         if (errno != EAGAIN && errno != EWOULDBLOCK)
@@ -461,7 +415,7 @@ void PlainStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads)
         cnt += FillIov(headers[i].data(), header_len[i], payloads[i].bytes(), 0, iov + cnt);
     }
 
-    const ssize_t n = SendIov(fd_.get(), iov, cnt);
+    const ssize_t n = driver_.WriteV(iov, cnt);
     if (n < 0)
     {
         LoopStats::Add(loop_.stats().send_closed_io_error);
@@ -491,7 +445,7 @@ void PlainStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads)
         left = 0;
         LoopStats::Bump(loop_.stats().messages_out);
     }
-    if (!out_.empty() && !want_write_)
+    if (!out_.empty() && !driver_.want_write())
         SetWriteInterest(true);
 }
 
@@ -522,7 +476,7 @@ SendResult PlainStreamConnection::SendImpl(std::span<const std::byte> payload, S
         // 写队列为空：先直接写，不经过 EPOLLOUT。整帧写完（最常见）就不用构造 Pending。
         iovec iov[2];
         const int cnt = FillIov(header.data(), header_len, payload, 0, iov);
-        const ssize_t n = SendIov(fd_.get(), iov, cnt);
+        const ssize_t n = driver_.WriteV(iov, cnt);
         if (n < 0)
         {
             LoopStats::Add(loop_.stats().send_closed_io_error);
@@ -559,7 +513,7 @@ SendResult PlainStreamConnection::SendImpl(std::span<const std::byte> payload, S
     p.header_len = static_cast<std::uint8_t>(header_len);
     p.payload = owned != nullptr ? std::move(*owned) : SharedBuffer::CopyFrom(payload);
     p.consumed_bytes = written;
-    if (!want_write_)
+    if (!driver_.want_write())
         SetWriteInterest(true);
     LoopStats::Bump(loop_.stats().messages_out);
     return SendResult::Ok;
@@ -578,7 +532,7 @@ void PlainStreamConnection::HandleWrite()
             offered += it->Total() - it->consumed_bytes;
         }
 
-        const ssize_t n = SendIov(fd_.get(), iov, cnt);
+        const ssize_t n = driver_.WriteV(iov, cnt);
         if (n < 0)
         {
             CloseWith(CloseReason::IoError, errno);
@@ -607,7 +561,7 @@ void PlainStreamConnection::WriteRaw(std::span<const std::byte> bytes)
     if (out_.empty())
     {
         iovec iov{const_cast<std::byte*>(bytes.data()), bytes.size()};
-        const ssize_t n = SendIov(fd_.get(), &iov, 1);
+        const ssize_t n = driver_.WriteV(&iov, 1);
         if (n < 0)
         {
             LoopStats::Add(loop_.stats().send_closed_io_error);
@@ -632,35 +586,19 @@ void PlainStreamConnection::WriteRaw(std::span<const std::byte> bytes)
     p.header_len = 0; // 没有帧头：Total() 就是 payload.size()，HandleWrite 的 FillIov / 记账都照常
     p.payload = SharedBuffer::CopyFrom(bytes);
     p.consumed_bytes = written;
-    if (!want_write_)
+    if (!driver_.want_write())
         SetWriteInterest(true);
 }
 
-void StreamConnection::SetWriteInterest(bool want)
-{
-    if (want == want_write_ || !registered_)
-        return;
-    want_write_ = want;
-    ApplyInterest();
-}
+// 关注事件的合成规则（读由 PauseRead 决定、写由队列是否非空决定）在 StreamDriver::ApplyInterest 里。
+void StreamConnection::SetWriteInterest(bool want) { driver_.SetWriteInterest(*loop_.watcher(), want, paused_); }
 
-// 关注事件由两个独立的开关合成：读（PauseRead 摘掉）与写（队列非空才有）。
-// 暂停时连 POLLRDHUP 一起摘：它水平触发，对端半关闭后会一直就绪，保留着就是空转。
-// POLLERR / POLLHUP 不需要订阅，内核总会报，所以暂停的连接遇到 RST 照样被关掉。
-void StreamConnection::ApplyInterest()
-{
-    if (!registered_)
-        return;
-    std::uint32_t ev = paused_ ? 0u : static_cast<std::uint32_t>(POLLIN | POLLRDHUP);
-    if (want_write_)
-        ev |= POLLOUT;
-    loop_.watcher()->Modify(fd_.get(), ev, event_source_);
-}
+void StreamConnection::ApplyInterest() { driver_.ApplyInterest(*loop_.watcher(), paused_); }
 
 void StreamConnection::ShutdownWrite()
 {
-    if (::shutdown(fd_.get(), SHUT_WR) != 0 && errno != ENOTCONN) // ENOTCONN：对端已经断了，随后的 HUP / ERR 会收尾
-        CloseWith(CloseReason::IoError, errno);
+    if (const int e = driver_.ShutdownWrite(); e != 0)
+        CloseWith(CloseReason::IoError, e);
 }
 
 // ---- 流控与优雅关闭 ----
@@ -777,11 +715,7 @@ void StreamConnection::CloseWith(CloseReason reason, int sys_errno)
         loop_.UnregisterIdle(slot_index_);
         idle_registered_ = false;
     }
-    if (registered_)
-    {
-        loop_.watcher()->Unwatch(fd_.get(), event_source_);
-        registered_ = false;
-    }
+    driver_.Detach(*loop_.watcher());
     // fd 此刻仍然开着：回调栈里的代码可能还在用本对象，关 fd 与销毁都留到回收时。
     loop_.QueueClose(slot_index_);
 }
