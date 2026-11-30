@@ -11,8 +11,8 @@
 
 #include "base/net/codec/frame_codec_interface.h"
 #include "base/net/connection/connection_handler_interface.h"
+#include "base/net/io/event_source.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/loop/pollable_interface.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/stream/internal/backoff.h"
 #include "base/net/stream/internal/handshake_observer_interface.h"
@@ -21,9 +21,7 @@
 namespace breeze
 {
 
-class Connector final
-    : private IPollable
-    , private IHandshakeObserver
+class Connector final : private IHandshakeObserver
 {
 public:
     // handle 是 StreamClient 持有的原子句柄（0 = 无连接）：IO 线程在连接 / 断开时写，任意线程的 StreamClient::Send 读。
@@ -86,7 +84,7 @@ private:
         Connected,   // 有一条连接（握手已完成，OnConnected 已回调）
     };
 
-    void OnEvents(std::uint32_t events) override; // connect 完成（成功或失败）
+    void OnEvents(std::uint32_t events); // connect 完成（成功或失败）
     void Attempt();
     void OnConnectTimeout();
     void OnSocketConnected(UniqueFd fd);
@@ -104,6 +102,7 @@ private:
     void CancelAttempt();
 
     EventLoop& loop_;
+    EventSource event_source_; // Connecting 阶段 fd_ 的事件源
     const Endpoint endpoint_;
     const ConnectionOptions conn_options_;
     const TcpOptions tcp_options_;

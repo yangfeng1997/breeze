@@ -503,6 +503,8 @@ if(BREEZE_BUILD_NET)
     ${NET_DIR}/loop/connection_table.cpp
     ${NET_DIR}/loop/group_registry.cpp
     ${NET_DIR}/loop/event_loop.cpp
+    ${NET_DIR}/io/event_backend_factory.cpp
+    ${NET_DIR}/io/epoll/epoll_backend.cpp
     ${NET_DIR}/socket/unique_fd.cpp
     ${NET_DIR}/socket/socket_address.cpp
     ${NET_DIR}/stream/stream_server.cpp

@@ -1,6 +1,5 @@
 #include "base/net/stream/internal/layered_stream_connection.h"
 
-#include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -11,6 +10,7 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
+#include "base/net/io/fd_watcher_interface.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/stream/internal/stream_socket.h"
 
@@ -64,6 +64,7 @@ LayeredStreamConnection::LayeredStreamConnection(EventLoop& loop,
     , layer_(std::move(layer))
     , encodes_payload_(encodes_payload)
 {
+    event_source_ = EventSource::Of<LayeredStreamConnection, &LayeredStreamConnection::OnEvents>(this);
     Set(Flag::LayerHandshaking); // 层的握手在 Establish → OnEstablish 里开始，完成时由 HandleLayerStatus 清掉这一位
 }
 
@@ -73,20 +74,20 @@ void LayeredStreamConnection::OnEvents(std::uint32_t events)
 {
     if (state_ == State::Disconnected)
         return;
-    if ((events & EPOLLHUP) && !(events & EPOLLIN))
+    if ((events & POLLHUP) && !(events & POLLIN))
     {
         CloseWith(PeerCloseReason(), 0);
         return;
     }
-    if (events & EPOLLERR)
+    if (events & POLLERR)
     {
         const int err = sock::GetSocketError(fd_.get());
         CloseWith(CloseReason::IoError, err != 0 ? err : EIO);
         return;
     }
-    if (events & (EPOLLIN | EPOLLRDHUP))
+    if (events & (POLLIN | POLLRDHUP))
         HandleRead();
-    if (state_ != State::Disconnected && (events & EPOLLOUT))
+    if (state_ != State::Disconnected && (events & POLLOUT))
         HandleWrite();
 }
 

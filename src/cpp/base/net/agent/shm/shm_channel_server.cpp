@@ -1,6 +1,5 @@
 #include "base/net/agent/shm/shm_channel_server.h"
 
-#include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 
@@ -18,6 +17,8 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
+#include "base/net/io/event_source.h"
+#include "base/net/io/fd_watcher_interface.h"
 #include "base/net/loop/group_access.h"
 #include "base/net/agent/shm/shm_protocol.h"
 #include "base/net/stream/internal/acceptor.h"
@@ -164,20 +165,21 @@ struct ShmChannelServer::Impl
     void Teardown(std::uint64_t id);
 };
 
-// 一个连接的完整生命周期：握手 → 通道（Open ⇄ Detached）→ 关闭。握手阶段是 IPollable（UDS fd），
-// 建立之后还多一个 IPollable（Tx 环的 eventfd）。同时是回调里用的 ShmServerChannel。
+// 一个连接的完整生命周期：握手 → 通道（Open ⇄ Detached）→ 关闭。握手阶段有一个事件源（UDS fd，sock_source_），
+// 建立之后还多一个（Tx 环的 eventfd，tx_source_）。同时是回调里用的 ShmServerChannel。
 //
 // 一条通道对应一个 ShmServerSession 对象，跨保留与恢复不换：App 重新来握手时，新来的连接（一个还在握手的会话）
 // 查到它，把 UDS 交给它（ResumeOld），握手会话随即销毁。
-class ShmServerSession final : public ShmServerChannel, private IPollable
+class ShmServerSession final : public ShmServerChannel
 {
 public:
     ShmServerSession(ShmChannelServer::Impl& impl, std::uint64_t id, UniqueFd sock)
         : impl_(impl)
         , id_(id)
         , sock_(std::move(sock))
-        , tx_wake_(*this)
     {
+        sock_source_ = EventSource::Of<ShmServerSession, &ShmServerSession::OnEvents>(this);
+        tx_source_ = EventSource::Of<ShmServerSession, &ShmServerSession::OnTxWake>(this);
     }
 
     // ---- ShmServerChannel ----
@@ -223,21 +225,9 @@ private:
         Closing,
     };
 
-    // Tx 环的 eventfd：App 在消费者睡着时 Commit 会敲它。
-    class TxWake final : public IPollable
-    {
-    public:
-        explicit TxWake(ShmServerSession& s)
-            : s_(s)
-        {
-        }
-        void OnEvents(std::uint32_t) override { s_.OnTxEvents(); }
-
-    private:
-        ShmServerSession& s_;
-    };
-
-    void OnEvents(std::uint32_t events) override;
+    // 控制 socket 的事件入口；Tx 环 eventfd（App 在消费者睡着时 Commit 会敲它）的事件入口。
+    void OnEvents(std::uint32_t events);
+    void OnTxWake(std::uint32_t) { OnTxEvents(); }
     void OnTxEvents();
     void ReadHello();
     void FinishHandshake(const shm::wire::Hello& hello);
@@ -308,7 +298,9 @@ private:
     std::uint64_t app_epoch_ = 0;
     std::uint64_t agent_epoch_ = 0;
     std::uint64_t memory_bytes_ = 0;
-    TxWake tx_wake_;
+    // 两个事件源都内嵌在会话里，会话在任务阶段才被拆除（Teardown），所以同一批事件里另一个源的残留事件不会指向已释放对象。
+    EventSource sock_source_; // 控制 socket：握手、Open 期读控制消息、Detached 后摘掉
+    EventSource tx_source_;   // Tx 环 eventfd
 };
 
 // ---- Impl ----
@@ -444,7 +436,7 @@ void ShmChannelServer::Impl::OnRetentionTimer(std::uint64_t id)
 int ShmServerSession::Start(PeerCredentials peer)
 {
     peer_ = peer;
-    if (const int e = impl_.loop->Add(this, sock_.get(), EPOLLIN | EPOLLRDHUP); e != 0)
+    if (const int e = impl_.loop->watcher()->Watch(sock_.get(), POLLIN | POLLRDHUP, sock_source_); e != 0)
         return e;
     sock_registered_ = true;
     ++impl_.pending;
@@ -486,12 +478,12 @@ bool ShmServerSession::Detach(ShmCloseReason reason)
     }
     if (sock_registered_)
     {
-        impl_.loop->Del(sock_.get());
+        impl_.loop->watcher()->Unwatch(sock_.get(), sock_source_);
         sock_registered_ = false;
     }
     if (tx_registered_)
     {
-        impl_.loop->Del(chan_->tx_eventfd());
+        impl_.loop->watcher()->Unwatch(chan_->tx_eventfd(), tx_source_);
         tx_registered_ = false;
     }
     if (opened_)
@@ -537,7 +529,7 @@ void ShmServerSession::DropSocket()
 {
     if (sock_registered_)
     {
-        impl_.loop->Del(sock_.get());
+        impl_.loop->watcher()->Unwatch(sock_.get(), sock_source_);
         sock_registered_ = false;
     }
     sock_.reset(); // Del 在先：fd 不再在 epoll 里，当场关闭是安全的（对象本身仍然活着）
@@ -552,7 +544,7 @@ UniqueFd ShmServerSession::ReleaseSocket()
     }
     if (sock_registered_)
     {
-        impl_.loop->Del(sock_.get());
+        impl_.loop->watcher()->Unwatch(sock_.get(), sock_source_);
         sock_registered_ = false;
     }
     return std::move(sock_);
@@ -612,7 +604,7 @@ bool ShmServerSession::CapacityMatches(const shm::wire::Hello& h) const noexcept
 int ShmServerSession::Resume(UniqueFd sock, const PeerCredentials& peer, bool bump_app_epoch, bool send_fds)
 {
     // 先做所有可能失败的事，成功了再改状态：失败时通道仍在保留中，保留计时器照走。
-    if (const int e = impl_.loop->Add(this, sock.get(), EPOLLIN | EPOLLRDHUP); e != 0)
+    if (const int e = impl_.loop->watcher()->Watch(sock.get(), POLLIN | POLLRDHUP, sock_source_); e != 0)
         return e;
     // epoch 要在发 Reply 之前加：客户端一收到回复就会拿共享内存头里的值对账（Superseded）。
     // 之后发送失败也不回退：计数单调，跳过一个值无害，下一次恢复再加。
@@ -623,7 +615,7 @@ int ShmServerSession::Resume(UniqueFd sock, const PeerCredentials& peer, bool bu
             sock.get(), std::as_bytes(std::span(&reply, 1)), send_fds ? std::span<const int>(fds) : std::span<const int>());
         e != 0)
     {
-        impl_.loop->Del(sock.get());
+        impl_.loop->watcher()->Unwatch(sock.get(), sock_source_);
         LOG_DEBUG("shm: 恢复时发送 Accept 失败 busid={} errno={}", busid_, e);
         return e;
     }
@@ -675,12 +667,12 @@ void ShmServerSession::OnEvents(std::uint32_t events)
         return; // 同一批事件里先到的回调已经请求关闭：对象还活着，但不再处理
     if (state_ == State::Handshaking)
     {
-        if ((events & EPOLLERR) != 0)
+        if ((events & POLLERR) != 0)
         {
             BeginClose(ShmCloseReason::IoError);
             return;
         }
-        ReadHello(); // EPOLLIN / EPOLLHUP / EPOLLRDHUP 都靠读来判定（读到 0 就是 EOF）
+        ReadHello(); // POLLIN / POLLHUP / POLLRDHUP 都靠读来判定（读到 0 就是 EOF）
         return;
     }
     if (state_ == State::Open)
@@ -1033,7 +1025,7 @@ void ShmServerSession::HandleAttach(const shm::wire::Hello& hello, bool may_down
     }
 
     // 先登记 Tx 的 eventfd 再发 Accept：对端拿到 fd 之前谁也不会敲它，登记失败还能干净地拒绝。
-    if (const int e = impl_.loop->Add(&tx_wake_, chan_->tx_eventfd(), EPOLLIN); e != 0)
+    if (const int e = impl_.loop->watcher()->Watch(chan_->tx_eventfd(), POLLIN, tx_source_); e != 0)
     {
         chan_.reset();
         FailOrDowngrade(e, hello, may_downgrade);
@@ -1142,7 +1134,7 @@ void ShmServerSession::HandleReattach(const shm::wire::Hello& hello)
         Reject(EINVAL);
         return;
     }
-    if (const int e = impl_.loop->Add(&tx_wake_, chan_->tx_eventfd(), EPOLLIN); e != 0)
+    if (const int e = impl_.loop->watcher()->Watch(chan_->tx_eventfd(), POLLIN, tx_source_); e != 0)
     {
         chan_.reset();
         Reject(e);
@@ -1231,9 +1223,9 @@ void ShmServerSession::DrainOpenSocket(std::uint32_t events)
             continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK)
         {
-            if ((events & EPOLLERR) != 0)
+            if ((events & POLLERR) != 0)
                 BeginClose(ShmCloseReason::IoError);
-            else if ((events & (EPOLLHUP | EPOLLRDHUP)) != 0)
+            else if ((events & (POLLHUP | POLLRDHUP)) != 0)
                 OnPeerGone(); // 挂断了但读不出 EOF：不会发生，保险起见按对端关闭处理
             return;
         }

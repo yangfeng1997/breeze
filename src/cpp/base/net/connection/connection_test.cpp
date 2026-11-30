@@ -28,7 +28,7 @@ using namespace breeze;
         }                                                                                                              \
     } while (0)
 
-// 接口只有虚函数：对象里只有一个 vptr（继承链 IConnection → IPollable 上只有一个），不带任何数据。
+// 接口只有虚函数：对象里只有一个 vptr，不带任何数据。
 // 派生类的成员排在基类之后，基类一旦带上数据，StreamConnection 里"热字段集中在前两条缓存行"的布局就整体后移
 // （设计 §9.5）。这个断言守的就是这件事。
 static_assert(std::is_abstract_v<IConnection>);
@@ -96,13 +96,10 @@ protected:
     ConnectionContext* context() const noexcept override { return ctx_.get(); }
 
 private:
-    // 没有自己的 fd，不经 epoll：不会被调用。
-    void OnEvents(std::uint32_t) override { std::abort(); }
     void SendFromTask(SharedBuffer) override {}
     void CloseFromTask(CloseReason) override { connected_ = false; }
     void CloseIdle() override { connected_ = false; }
     void NotifyClosed() override {}
-    std::uint32_t slot_index() const noexcept override { return 0; }
 
     bool connected_ = true;
     bool paused_ = false;

@@ -1,6 +1,5 @@
 #include "base/net/rudp/internal/udp_socket.h"
 
-#include <sys/epoll.h>
 #include <sys/uio.h>
 
 #include <cerrno>
@@ -8,6 +7,7 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
+#include "base/net/io/fd_watcher_interface.h"
 #include "base/net/socket/socket_address.h"
 
 namespace breeze
@@ -115,7 +115,7 @@ int UdpSocket::Open(EventLoop& loop,
     }
 
     std::unique_ptr<UdpSocket> s(new UdpSocket(loop, std::move(fd), std::move(local), handler));
-    if (const int e = loop.Add(s.get(), s->fd_.get(), EPOLLIN); e != 0)
+    if (const int e = loop.watcher()->Watch(s->fd_.get(), POLLIN, s->event_source_); e != 0)
         return e;
     s->registered_ = true;
     out = std::move(s);
@@ -128,7 +128,7 @@ void UdpSocket::Close()
         return;
     if (registered_)
     {
-        loop_.Del(fd_.get());
+        loop_.watcher()->Unwatch(fd_.get(), event_source_);
         registered_ = false;
     }
     fd_.reset();
@@ -170,13 +170,13 @@ int UdpSocket::Send(std::span<const std::byte> prefix,
 
 void UdpSocket::OnEvents(std::uint32_t events)
 {
-    if (events & EPOLLERR)
+    if (events & POLLERR)
     {
-        // connect 过的 UDP socket 收到 ICMP 不可达会报在这里。必须读掉 SO_ERROR，否则水平触发的 EPOLLERR 一直就绪。
+        // connect 过的 UDP socket 收到 ICMP 不可达会报在这里。必须读掉 SO_ERROR，否则水平触发的 POLLERR 一直就绪。
         if (const int err = TakeSocketError(fd_.get()); err != 0)
             handler_.OnSocketError(err);
     }
-    if (!(events & EPOLLIN))
+    if (!(events & POLLIN))
         return;
     for (int i = 0; i < kMaxBatchesPerEvent && fd_.valid(); ++i)
     {

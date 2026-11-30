@@ -13,14 +13,14 @@
 #include <optional>
 
 #include "base/net/endpoint/endpoint.h"
+#include "base/net/io/event_source.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/loop/pollable_interface.h"
 #include "base/net/socket/unique_fd.h"
 
 namespace breeze
 {
 
-class Acceptor final : private IPollable
+class Acceptor final
 {
 public:
     // 每接受一条连接调用一次；peer 为空表示对端未命名（UDS 客户端通常如此）。
@@ -49,13 +49,14 @@ public:
     }
 
 private:
-    void OnEvents(std::uint32_t events) override;
+    void OnEvents(std::uint32_t events);
     void HandleFdExhausted();
 
     // 每次就绪最多接受这么多条：水平触发下剩下的会再次就绪，不让一次涌入的连接独占 loop。
     static constexpr int kMaxAcceptPerEvent = 64;
 
     EventLoop& loop_;
+    EventSource event_source_; // 监听 fd 的事件源；Listen 时 Watch，Stop 时 Unwatch
     Endpoint endpoint_;
     OnAccept on_accept_;
     UniqueFd listen_fd_;

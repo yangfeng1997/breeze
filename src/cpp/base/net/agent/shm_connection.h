@@ -25,6 +25,7 @@
 #include "base/net/connection/connection_interface.h"
 #include "base/net/connection/connection_options.h"
 #include "base/net/endpoint/peer_info.h"
+#include "base/net/io/event_source.h"
 #include "base/net/loop/connection_table.h"
 #include "base/shm/shm_channel.h"
 #include "base/shm/shm_ring.h"
@@ -94,13 +95,12 @@ private:
                   std::uint32_t slot_index,
                   ConnectionHandle handle);
 
-    void OnEvents(std::uint32_t events) override;
+    void OnEvents(std::uint32_t events); // Rx 环的 eventfd 就绪
     ConnectionContext* context() const noexcept override { return ctx_.get(); }
     void SendFromTask(SharedBuffer payload) override;
     void CloseFromTask(CloseReason reason) override { CloseWith(reason, 0); }
     void CloseIdle() override { CloseWith(CloseReason::IdleTimeout, 0); }
     void NotifyClosed() override;
-    std::uint32_t slot_index() const noexcept override { return slot_index_; }
 
     SendResult Write(std::span<const std::byte> payload);
     void MarkFull();
@@ -109,6 +109,7 @@ private:
     void CloseWith(CloseReason reason, int sys_errno);
 
     EventLoop& loop_;
+    EventSource event_source_; // Rx 环 eventfd 的事件源；PauseRead 时 Unwatch，ResumeRead 时重新 Watch
     IConnectionHandler& handler_;
     ConnectionTable::Slot& slot_;
     const std::uint32_t slot_index_;

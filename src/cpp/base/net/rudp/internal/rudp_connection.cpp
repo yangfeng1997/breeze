@@ -97,8 +97,6 @@ RUdpConnection::RUdpConnection(EventLoop& loop,
 
 RUdpConnection::~RUdpConnection() = default;
 
-void RUdpConnection::OnEvents(std::uint32_t) { LOG_FATAL("RUdpConnection 没有自己的 fd，不该收到 epoll 事件"); }
-
 void RUdpConnection::KcpOutput(void* user, std::span<const std::byte> segment)
 {
     auto* self = static_cast<RUdpConnection*>(user);
@@ -428,7 +426,7 @@ void RUdpConnection::CloseWith(CloseReason reason, int sys_errno)
         for (int i = 0; i < kCloseRepeat; ++i)
             SendControl(c);
     }
-    loop_.QueueClose(this);
+    loop_.QueueClose(slot_index_);
 }
 
 void RUdpConnection::NotifyClosed()

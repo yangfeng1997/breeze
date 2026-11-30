@@ -1,6 +1,5 @@
 #include "base/net/stream/internal/stream_connection.h"
 
-#include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -12,6 +11,7 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
+#include "base/net/io/fd_watcher_interface.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/stream/internal/identity_layer.h"
 #include "base/net/stream/internal/layered_stream_connection.h"
@@ -109,6 +109,8 @@ StreamConnection* StreamConnection::Create(EventLoop& loop,
     // 热区布局守卫：在 in_ 之前插成员会让热字段整体后移，每条消息多碰缓存行（docs/网络库设计.md §9.1 / §9.3），
     // 而测试都能过、只有 10 万连接的压测才看得出来。带虚函数的类用 offsetof 是 conditionally-supported，
     // clang / gcc 默认警告，这里局部关掉；写在成员函数里是因为要访问私有成员。新增状态放冷区（末尾），不动这个数。
+    // 72 → 88：在 vptr 之后插入 16 字节的 event_source_（分发每个事件先读它，放第一条缓存行里），其后热字段整体后移 16；
+    // 热区仍是 [0, 128)：out_ 在 [120, 128)，peer_ 从 128 起（冷区）。布局冻结见实施记录的基线表。
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
@@ -116,7 +118,9 @@ StreamConnection* StreamConnection::Create(EventLoop& loop,
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 #endif
-    static_assert(offsetof(StreamConnection, in_) == 72, "StreamConnection 的热区布局变了：见上面的注释");
+    static_assert(offsetof(StreamConnection, in_) == 88, "StreamConnection 的热区布局变了：见上面的注释");
+    static_assert(offsetof(StreamConnection, out_) + sizeof(StreamConnection::out_) == 128,
+                  "StreamConnection 的热区超出了 128 字节：out_ 的空队列检查每次 Send 都读，不能掉到第三条缓存行");
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #elif defined(__GNUC__)
@@ -173,6 +177,7 @@ PlainStreamConnection::PlainStreamConnection(EventLoop& loop,
                                              ConnectionHandle handle)
     : StreamConnection(loop, std::move(fd), std::move(peer), handler, std::move(codec), options, slot, slot_index, handle)
 {
+    event_source_ = EventSource::Of<PlainStreamConnection, &PlainStreamConnection::OnEvents>(this);
 }
 
 StreamConnection::StreamConnection(EventLoop& loop,
@@ -205,12 +210,12 @@ StreamConnection::~StreamConnection() = default;
 bool StreamConnection::Establish()
 {
     loop_.AssertInLoopThread();
-    if (const int err = loop_.Add(this, fd_.get(), EPOLLIN | EPOLLRDHUP); err != 0)
+    if (const int err = loop_.watcher()->Watch(fd_.get(), POLLIN | POLLRDHUP, event_source_); err != 0)
     {
         LOG_WARN("epoll_ctl(ADD) 失败 fd={} errno={}，只关闭这条新连接", fd_.get(), err);
         state_ = State::Disconnected;
         slot_.state.store(ConnectionTable::State::Disconnected, std::memory_order_release);
-        loop_.QueueClose(this); // 没回调过 OnConnected，回收时也就不会有 OnClosed
+        loop_.QueueClose(slot_index_); // 没回调过 OnConnected，回收时也就不会有 OnClosed
         return false;
     }
     registered_ = true;
@@ -276,20 +281,20 @@ void PlainStreamConnection::OnEvents(std::uint32_t events)
     // 同一轮里本连接可能已经在别的回调里被关闭：对象还在（延后销毁），但不再处理任何事件。
     if (state_ == State::Disconnected)
         return;
-    if ((events & EPOLLHUP) && !(events & EPOLLIN))
+    if ((events & POLLHUP) && !(events & POLLIN))
     {
         CloseWith(PeerCloseReason(), 0);
         return;
     }
-    if (events & EPOLLERR)
+    if (events & POLLERR)
     {
         const int err = sock::GetSocketError(fd_.get());
         CloseWith(CloseReason::IoError, err != 0 ? err : EIO);
         return;
     }
-    if (events & (EPOLLIN | EPOLLRDHUP))
+    if (events & (POLLIN | POLLRDHUP))
         HandleRead();
-    if (state_ != State::Disconnected && (events & EPOLLOUT))
+    if (state_ != State::Disconnected && (events & POLLOUT))
         HandleWrite();
 }
 
@@ -655,17 +660,17 @@ void StreamConnection::SetWriteInterest(bool want)
     ApplyInterest();
 }
 
-// epoll 的关注事件由两个独立的开关合成：读（PauseRead 摘掉）与写（队列非空才有）。
-// 暂停时连 EPOLLRDHUP 一起摘：它水平触发，对端半关闭后会一直就绪，保留着就是空转。
-// EPOLLERR / EPOLLHUP 不需要订阅，内核总会报，所以暂停的连接遇到 RST 照样被关掉。
+// 关注事件由两个独立的开关合成：读（PauseRead 摘掉）与写（队列非空才有）。
+// 暂停时连 POLLRDHUP 一起摘：它水平触发，对端半关闭后会一直就绪，保留着就是空转。
+// POLLERR / POLLHUP 不需要订阅，内核总会报，所以暂停的连接遇到 RST 照样被关掉。
 void StreamConnection::ApplyInterest()
 {
     if (!registered_)
         return;
-    std::uint32_t ev = paused_ ? 0u : static_cast<std::uint32_t>(EPOLLIN | EPOLLRDHUP);
+    std::uint32_t ev = paused_ ? 0u : static_cast<std::uint32_t>(POLLIN | POLLRDHUP);
     if (want_write_)
-        ev |= EPOLLOUT;
-    loop_.Mod(this, fd_.get(), ev);
+        ev |= POLLOUT;
+    loop_.watcher()->Modify(fd_.get(), ev, event_source_);
 }
 
 void StreamConnection::ShutdownWrite()
@@ -790,11 +795,11 @@ void StreamConnection::CloseWith(CloseReason reason, int sys_errno)
     }
     if (registered_)
     {
-        loop_.Del(fd_.get());
+        loop_.watcher()->Unwatch(fd_.get(), event_source_);
         registered_ = false;
     }
     // fd 此刻仍然开着：回调栈里的代码可能还在用本对象，关 fd 与销毁都留到回收时。
-    loop_.QueueClose(this);
+    loop_.QueueClose(slot_index_);
 }
 
 void StreamConnection::NotifyClosed()

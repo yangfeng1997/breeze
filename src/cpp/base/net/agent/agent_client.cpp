@@ -1,6 +1,5 @@
 #include "base/net/agent/agent_client.h"
 
-#include <sys/epoll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -18,6 +17,8 @@
 #include "base/logger/logger_macros.h"
 #include "base/net/agent/shm_connection.h"
 #include "base/net/codec/length_prefix_codec.h"
+#include "base/net/io/event_source.h"
+#include "base/net/io/fd_watcher_interface.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/group_access.h"
 #include "base/net/socket/unique_fd.h"
@@ -72,7 +73,7 @@ bool LayoutMatches(const wire::Reply& r, const shm::ChannelLayout& l)
 
 // ---- 一次非阻塞的握手：连接 → 发 Hello（Reattach 带 fd）→ 收 Reply（可能带 fd）----
 
-class Handshaker final : private IPollable
+class Handshaker final
 {
 public:
     struct Result
@@ -92,6 +93,7 @@ public:
                std::chrono::milliseconds timeout,
                Done done)
         : loop_(loop)
+        , event_source_(EventSource::Of<Handshaker, &Handshaker::OnEvents>(this))
         , ep_(ep)
         , hello_(hello)
         , send_fds_(std::move(send_fds))
@@ -100,7 +102,7 @@ public:
     {
     }
     // 不碰 loop：对象可能在 group 已经停掉之后才销毁；要摘 epoll / 取消定时器必须显式 Cancel。
-    ~Handshaker() override = default;
+    ~Handshaker() = default;
 
     // 开始。返回 errno（同步失败，没有回调）；0 = 进行中，结果一定经 done 回调（除非先 Cancel）。
     int Start()
@@ -112,7 +114,7 @@ public:
         if (c != 0 && c != EINPROGRESS)
             return c;
         state_ = c == 0 ? State::Sending : State::Connecting;
-        if (const int e = loop_.Add(this, sock_.get(), EPOLLIN | EPOLLOUT | EPOLLRDHUP); e != 0)
+        if (const int e = loop_.watcher()->Watch(sock_.get(), POLLIN | POLLOUT | POLLRDHUP, event_source_); e != 0)
             return e;
         registered_ = true;
         timer_ = loop_.RunAfter(timeout_, [this] { Fail(ETIMEDOUT); });
@@ -129,7 +131,7 @@ public:
         }
         if (registered_)
         {
-            loop_.Del(sock_.get());
+            loop_.watcher()->Unwatch(sock_.get(), event_source_);
             registered_ = false;
         }
         sock_.reset();
@@ -145,13 +147,13 @@ private:
         Finished,
     };
 
-    void OnEvents(std::uint32_t events) override
+    void OnEvents(std::uint32_t events)
     {
         if (state_ == State::Finished)
             return;
         if (state_ == State::Connecting)
         {
-            if ((events & (EPOLLOUT | EPOLLERR | EPOLLHUP)) == 0)
+            if ((events & (POLLOUT | POLLERR | POLLHUP)) == 0)
                 return;
             if (const int e = sock::GetSocketError(sock_.get()); e != 0)
             {
@@ -166,7 +168,7 @@ private:
             if (state_ != State::Receiving)
                 return;
         }
-        if ((events & (EPOLLIN | EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0)
+        if ((events & (POLLIN | POLLERR | POLLHUP | POLLRDHUP)) != 0)
             TryRecv();
     }
 
@@ -182,7 +184,7 @@ private:
             return;
         }
         state_ = State::Receiving;
-        loop_.Mod(this, sock_.get(), EPOLLIN | EPOLLRDHUP); // 不再关心可写
+        loop_.watcher()->Modify(sock_.get(), POLLIN | POLLRDHUP, event_source_); // 不再关心可写
     }
 
     void TryRecv()
@@ -267,12 +269,13 @@ private:
         }
         if (registered_)
         {
-            loop_.Del(sock_.get());
+            loop_.watcher()->Unwatch(sock_.get(), event_source_);
             registered_ = false;
         }
     }
 
     EventLoop& loop_;
+    EventSource event_source_;
     Endpoint ep_;
     wire::Hello hello_;
     std::vector<int> send_fds_;
@@ -290,20 +293,21 @@ private:
 
 // ---- 共享内存模式下握手用的那条 UDS：只用来发现 Agent 没了，和发控制消息 ----
 
-class LinkWatcher final : private IPollable
+class LinkWatcher final
 {
 public:
     LinkWatcher(EventLoop& loop, UniqueFd sock, std::function<void()> on_gone)
         : loop_(loop)
+        , event_source_(EventSource::Of<LinkWatcher, &LinkWatcher::OnEvents>(this))
         , sock_(std::move(sock))
         , on_gone_(std::move(on_gone))
     {
     }
-    ~LinkWatcher() override = default; // 不碰 loop，见 Handshaker
+    ~LinkWatcher() = default; // 不碰 loop，见 Handshaker
 
     int Start()
     {
-        if (const int e = loop_.Add(this, sock_.get(), EPOLLIN | EPOLLRDHUP); e != 0)
+        if (const int e = loop_.watcher()->Watch(sock_.get(), POLLIN | POLLRDHUP, event_source_); e != 0)
             return e;
         registered_ = true;
         return 0;
@@ -312,7 +316,7 @@ public:
     {
         if (registered_)
         {
-            loop_.Del(sock_.get());
+            loop_.watcher()->Unwatch(sock_.get(), event_source_);
             registered_ = false;
         }
         sock_.reset();
@@ -328,7 +332,7 @@ public:
     }
 
 private:
-    void OnEvents(std::uint32_t events) override
+    void OnEvents(std::uint32_t events)
     {
         if (!sock_.valid())
             return;
@@ -350,7 +354,7 @@ private:
                 continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK)
             {
-                if ((events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0)
+                if ((events & (POLLERR | POLLHUP | POLLRDHUP)) != 0)
                     Gone();
                 return;
             }
@@ -367,6 +371,7 @@ private:
     }
 
     EventLoop& loop_;
+    EventSource event_source_;
     UniqueFd sock_;
     std::function<void()> on_gone_;
     bool registered_ = false;

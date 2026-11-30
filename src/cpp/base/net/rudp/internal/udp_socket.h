@@ -17,8 +17,8 @@
 #include <span>
 
 #include "base/net/endpoint/endpoint.h"
+#include "base/net/io/event_source.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/loop/pollable_interface.h"
 #include "base/net/rudp/rudp_options.h"
 #include "base/net/socket/unique_fd.h"
 
@@ -30,14 +30,14 @@ class IDatagramHandler
 public:
     // 收到一个数据报。data 只在回调内有效。回调里不能销毁 socket。
     virtual void OnDatagram(const sockaddr_storage& src, socklen_t src_len, std::span<const std::byte> data) = 0;
-    // 内核报告的 socket 错误（EPOLLERR 里的 SO_ERROR，或 recv 的 ECONNREFUSED 这类 ICMP 错误），已清除，socket 仍可用。
+    // 内核报告的 socket 错误（POLLERR 里的 SO_ERROR，或 recv 的 ECONNREFUSED 这类 ICMP 错误），已清除，socket 仍可用。
     virtual void OnSocketError(int /*sys_errno*/) {}
 
 protected:
     ~IDatagramHandler() = default;
 };
 
-class UdpSocket final : public IPollable
+class UdpSocket final
 {
 public:
     // 服务端：bind 到 local。成功时 out 有值，失败返回 errno（out 不变）。
@@ -54,7 +54,7 @@ public:
                                         IDatagramHandler& handler,
                                         std::unique_ptr<UdpSocket>& out);
 
-    ~UdpSocket() override = default;
+    ~UdpSocket() = default;
 
     UdpSocket(const UdpSocket&) = delete;
     UdpSocket& operator=(const UdpSocket&) = delete;
@@ -77,6 +77,7 @@ public:
 private:
     UdpSocket(EventLoop& loop, UniqueFd fd, Endpoint local, IDatagramHandler& handler)
         : loop_(loop)
+        , event_source_(EventSource::Of<UdpSocket, &UdpSocket::OnEvents>(this))
         , fd_(std::move(fd))
         , handler_(handler)
         , local_(std::move(local))
@@ -91,11 +92,12 @@ private:
                     std::unique_ptr<UdpSocket>& out,
                     bool reuse_port = false);
 
-    void OnEvents(std::uint32_t events) override;
+    void OnEvents(std::uint32_t events);
     // 读一批，返回收到的数据报个数；0 = 没有更多。
     int ReadBatch();
 
     EventLoop& loop_;
+    EventSource event_source_;
     UniqueFd fd_;
     IDatagramHandler& handler_;
     Endpoint local_;

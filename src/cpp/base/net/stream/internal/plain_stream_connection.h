@@ -30,7 +30,8 @@ private:
                           std::uint32_t slot_index,
                           ConnectionHandle handle);
 
-    void OnEvents(std::uint32_t events) override;
+    // fd 事件入口：非虚，由构造函数绑定进 event_source_（final 类，thunk 里直接调用，比原来的虚调用少一次间接）。
+    void OnEvents(std::uint32_t events);
     void SendFromTask(SharedBuffer payload) override;
     void SendBatchFromTask(std::span<SharedBuffer> payloads) override;
     // ICodecHost::SendRaw 的实现（握手应答、控制帧）：冷路径，单独成函数，不碰 SendImpl 的函数体。

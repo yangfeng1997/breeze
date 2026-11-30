@@ -1,7 +1,7 @@
 // rudp 会话：IConnection 接口的实现，KCP 之上的一条可靠有序的消息通道。设计见 docs/网络库设计.md §4.14。
 //
 // 没有自己的 fd：服务端所有会话共用一个 UDP socket，由服务端按来源地址把数据报分给会话；客户端的 socket 归客户端。
-// 所以 OnEvents 不会被调用。会话不自己起定时器：拥有者（服务端 / 客户端）每个 interval 调一次 Tick。
+// 所以它不注册任何事件源。会话不自己起定时器：拥有者（服务端 / 客户端）每个 interval 调一次 Tick。
 // 静止的会话（没有未确认的数据、没有待发的确认、对端窗口不为 0，见 KcpSession::NeedsUpdate）不需要 Tick：
 // Tick 返回 false 就是"暂时不用再调我"，之后 Input / Send / ResumeRead 打破静止时通过 Owner::OnConnectionWake
 // 把它重新放回拥有者的活跃表。会话很多、大多空闲时，定时器只走活跃的那部分，空闲会话不占 CPU。
@@ -143,13 +143,11 @@ private:
                    std::uint32_t slot_index,
                    ConnectionHandle handle);
 
-    void OnEvents(std::uint32_t) override; // 没有自己的 fd：不会被调用
     ConnectionContext* context() const noexcept override { return ctx_.get(); }
     void SendFromTask(SharedBuffer payload) override;
     void CloseFromTask(CloseReason reason) override { CloseWith(reason, 0); }
     void CloseIdle() override { CloseWith(CloseReason::IdleTimeout, 0); }
     void NotifyClosed() override;
-    std::uint32_t slot_index() const noexcept override { return slot_index_; }
 
     // counted：发送方（跨线程的 ConnectionHandle::Send）已经把 payload.size() 计入 pending_bytes，并做过水位检查。
     SendResult SendImpl(std::span<const std::byte> payload, bool counted);

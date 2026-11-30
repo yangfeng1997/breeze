@@ -1,4 +1,4 @@
-// 一个线程上的全部 IO：epoll、跨线程投递、定时器、连接的延后回收。设计见 docs/网络库设计.md §4.5 / §4.8。
+// 一个线程上的全部 IO：平台等待（经 IEventBackend）、跨线程投递、定时器、连接的延后回收。设计见 docs/网络库设计.md §4.5 / §4.8。
 //
 // 不是公开类型（业务代码不该直接用）：Run / RunOnce 不创建线程，线程由使用方（将来是 EventLoopGroup）创建并持有，
 // 所以 loop 可以独立存在，测试直接在当前线程 RunOnce。
@@ -7,8 +7,6 @@
 // 是单线程的装配阶段，任何线程都可以调用；开始运行后，装配线程不能再碰它。
 
 #pragma once
-
-#include <sys/epoll.h>
 
 #include <array>
 #include <atomic>
@@ -25,9 +23,9 @@
 #include "base/net/connection/connection_handle.h"
 #include "base/net/connection/connection_options.h"
 #include "base/net/endpoint/peer_info.h"
+#include "base/net/io/event_backend_factory.h"
 #include "base/net/loop/connection_table.h"
 #include "base/net/loop/loop_stats.h"
-#include "base/net/loop/pollable_interface.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/queue/mpsc_queue.h"
 
@@ -36,6 +34,7 @@ namespace breeze
 
 class IConnection;
 class IConnectionHandler;
+class IFdWatcher;
 class IFrameCodec;
 
 struct EventLoopOptions
@@ -48,6 +47,8 @@ struct EventLoopOptions
     std::uint32_t index = 0;
     // 连接表容量（连接数上限）。表按它预分配，每槽 64 字节。
     std::uint32_t max_connections = 4096;
+    // 平台等待后端。内部装配项，不是业务配置：默认取 DefaultBackendKind()（生产恒为 epoll）。
+    BackendKind backend = BackendKind::Default;
 };
 
 class EventLoop
@@ -102,18 +103,16 @@ public:
 
     // 阻塞运行直到 Quit。
     void Run();
-    // 跑一轮：epoll_wait（最长 timeout_ms，-1 = 一直等到有事件、有任务或最近的定时器到期）→ 分发就绪事件 → 处理任务 →
+    // 跑一轮：等待（最长 timeout_ms，-1 = 一直等到有事件、有任务或最近的定时器到期）→ 分发就绪事件 → 处理任务 →
     // 定时器 → 回收已关闭的连接。
     void RunOnce(int timeout_ms);
 
     bool InLoopThread() const noexcept;
     void AssertInLoopThread() const;
 
-    // epoll 注册。Add 返回 errno（新 fd 注册失败是可恢复的资源耗尽，由调用方只关这一条连接）；
-    // 对已注册 fd 的 Mod / Del 失败是不可恢复的，直接 LOG_FATAL。
-    [[nodiscard]] int Add(IPollable* p, int fd, std::uint32_t events);
-    void Mod(IPollable* p, int fd, std::uint32_t events);
-    void Del(int fd);
+    // fd 注册（就绪式后端）：驱动经它 Watch / Modify / Unwatch，规则见 io/fd_watcher_interface.h。
+    // 完成式后端没有它，返回空；Init 成功之前也是空。
+    IFdWatcher* watcher() noexcept { return watcher_; }
 
     // 定时器：一次性，到期在 loop 线程执行。Cancel 对已触发或不存在的 id 是空操作。
     TimerId RunAt(Clock::time_point when, std::move_only_function<void()> fn);
@@ -129,8 +128,8 @@ public:
                    ? ConnectionHandle{}
                    : ConnectionHandle::Make(options_.group_id, options_.index, slot, generation);
     }
-    // 连接已标记关闭，放进回收列表：本轮分发之后才回调 OnClosed 并销毁，保证回调栈内对象仍然有效。
-    void QueueClose(IConnection* conn);
+    // 连接已标记关闭，把它的槽放进回收列表：本轮分发之后才回调 OnClosed 并销毁，保证回调栈内对象仍然有效。
+    void QueueClose(std::uint32_t slot);
 
     // ---- 空闲检测（设计 §4.7）----
     // 登记 / 注销一条开了 idle_timeout 的连接；有登记的连接时才有扫描定时器。TouchIdle 记"收到了字节"，
@@ -185,26 +184,12 @@ private:
         std::move_only_function<void()> fn;
     };
 
-    class WakeHandler final : public IPollable
-    {
-    public:
-        explicit WakeHandler(EventLoop& loop)
-            : loop_(loop)
-        {
-        }
-        void OnEvents(std::uint32_t) override { loop_.DrainWakeFd(); }
-
-    private:
-        EventLoop& loop_;
-    };
-
     // 最小堆：when 小的在堆顶。
     static bool TimerLater(const Timer& a, const Timer& b) { return a.when > b.when; }
 
     Clock::time_point Now() const { return now_ ? now_() : Clock::now(); }
     void BindLoopThread();
     void Wake();
-    void DrainWakeFd();
     int WaitMs(int timeout_ms);
     void RunTask(Task& t);
     void RunTasks(std::size_t n);
@@ -229,14 +214,13 @@ private:
     static constexpr std::size_t kTaskBatch = 64;
     static constexpr std::size_t kMaxStaged = 16; // = kMaxSendBatch（event_loop.cpp 里 static_assert）
     static constexpr int kMaxTaskRounds = 4; // 每轮最多处理 4 批任务
-    static constexpr int kMaxEvents = 1024;
 
     NowFn now_;
     EventLoopOptions options_;
+    // 后端声明在连接表之前：析构时先销毁连接表（连接对象销毁时 fd 随之关闭），后端最后销毁。
+    std::unique_ptr<IEventBackend> backend_;
+    IFdWatcher* watcher_ = nullptr; // backend_->watcher() 的缓存：写兴趣切换等路径少一次虚调用
     std::unique_ptr<ConnectionTable> table_;
-    UniqueFd epfd_;
-    UniqueFd wakefd_;
-    WakeHandler wake_handler_{*this};
 
     // 唤醒协议（Dekker 式握手，两侧都用 seq_cst，见 docs/网络库设计.md §4.5）：
     //   消费者：sleeping = true → fence → 复查任务队列 → 再睡
@@ -254,7 +238,7 @@ private:
     std::unordered_set<TimerId> live_timers_;
     TimerId next_timer_id_ = 1;
 
-    std::vector<IConnection*> closing_;
+    std::vector<std::uint32_t> closing_slots_; // 已标记关闭、等本轮分发之后回收的连接槽
 
     LoopStats stats_;
 

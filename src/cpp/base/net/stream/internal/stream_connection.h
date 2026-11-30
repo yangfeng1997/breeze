@@ -35,6 +35,7 @@
 #include "base/net/connection/connection_options.h"
 #include "base/net/connection/send_result.h"
 #include "base/net/endpoint/peer_info.h"
+#include "base/net/io/event_source.h"
 #include "base/net/loop/connection_table.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/stream/internal/handshake_observer_interface.h"
@@ -142,7 +143,6 @@ protected:
     void CloseFromTask(CloseReason reason) override { CloseWith(reason, 0); }
     void CloseIdle() override { CloseWith(CloseReason::IdleTimeout, 0); }
     void NotifyClosed() override;
-    std::uint32_t slot_index() const noexcept override { return slot_index_; }
 
     // ---- 子类的钩子（都在冷路径上：每条连接调用几次，不在每条消息的路径上）----
     // Establish 里、Attach 之后调用：分层子类在这里启动层（客户端产出 ClientHello）。默认什么也不做。
@@ -198,6 +198,9 @@ protected:
     // 成员顺序是性能决定的：每条消息都碰的热字段集中在前（两条缓存行内），冷的（对端信息、句柄、上下文、定时器、关闭原因）放后面。
     // 10 万连接时每连接多碰一条缓存行就是可测量的代价（docs/网络库设计.md §9.1 / §9.3）。改动时用 sizeof 与 offsetof
     // 核对。新增状态一律放冷区（末尾），子类也不得在热区加字段。
+    // event_source_ 紧跟 vptr：分发每个事件都先读它，放在第一条缓存行里不多碰一条线；它占 16 字节，其后的热字段整体后移 16，
+    // 热区仍然是 [0, 128)（in_ 偏移由 72 变为 88，见 stream_connection.cpp 的 static_assert）。由叶子类的构造函数绑定到自己的 OnEvents。
+    EventSource event_source_;
     EventLoop& loop_;
     UniqueFd fd_;
     IConnectionHandler& handler_;

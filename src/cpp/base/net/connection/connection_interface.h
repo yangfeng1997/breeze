@@ -5,8 +5,8 @@
 //
 // **只有虚函数、没有数据成员**：具体类里热字段的布局是按缓存行排过的（见 stream_connection.h），基类带数据会让它们
 // 整体后移。所以对端、句柄、上下文这些访问器也是虚函数，状态由各实现自己持有。
-// 继承链是 IConnection → IPollable，vptr 只有一个，对象布局与抽象之前完全一样。IPollable 是"注册到 EventLoop 的 fd 的
-// 事件接收者"；没有自己 fd 的传输（共用一个 UDP socket 的会话）实现 OnEvents 时不会被调用，留空即可。
+// vptr 只有一个，对象布局与抽象之前完全一样。fd 事件不经这个接口：有自己 fd 的实现内嵌一个 EventSource，
+// 经 IFdWatcher 注册（见 base/net/io/）；没有自己 fd 的传输（共用一个 UDP socket 的会话）什么都不用注册。
 // 抽象的成本见 docs/网络库设计.md §9.5 / §9.6。
 
 #pragma once
@@ -24,7 +24,6 @@
 #include "base/net/connection/connection_handler_interface.h"
 #include "base/net/connection/send_result.h"
 #include "base/net/endpoint/peer_info.h"
-#include "base/net/loop/pollable_interface.h"
 
 namespace breeze
 {
@@ -34,7 +33,7 @@ class EventLoop;
 // EventLoop 一次攒给同一条连接的 Send 条数上限（一帧占两个 iovec，16 条 = 32 个，远小于 IOV_MAX）。
 inline constexpr std::size_t kMaxSendBatch = 16;
 
-class IConnection : protected IPollable
+class IConnection
 {
 public:
     IConnection(const IConnection&) = delete;
@@ -90,7 +89,7 @@ public:
     // 此时返回无效句柄（raw == 0）。
     virtual ConnectionHandle handle() const noexcept = 0;
 
-    ~IConnection() override = default;
+    virtual ~IConnection() = default;
 
 protected:
     IConnection() = default;
@@ -115,8 +114,6 @@ private:
     virtual void CloseIdle() = 0;
     // 只由 EventLoop 在回收时调用：回调 OnClosed。
     virtual void NotifyClosed() = 0;
-    // 在 ConnectionTable 里的槽下标，回收时用。
-    virtual std::uint32_t slot_index() const noexcept = 0;
 };
 
 } // namespace breeze

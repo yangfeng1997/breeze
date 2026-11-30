@@ -1,12 +1,12 @@
 #include "base/net/stream/internal/acceptor.h"
 
 #include <fcntl.h>
-#include <sys/epoll.h>
 
 #include <cerrno>
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
+#include "base/net/io/fd_watcher_interface.h"
 #include "base/net/stream/internal/stream_socket.h"
 #include "base/net/tcp/tcp_socket.h"
 #include "base/net/uds/uds_socket.h"
@@ -23,6 +23,7 @@ UniqueFd OpenIdleFd() { return UniqueFd(::open("/dev/null", O_RDONLY | O_CLOEXEC
 
 Acceptor::Acceptor(EventLoop& loop, Endpoint endpoint, OnAccept on_accept)
     : loop_(loop)
+    , event_source_(EventSource::Of<Acceptor, &Acceptor::OnEvents>(this))
     , endpoint_(std::move(endpoint))
     , on_accept_(std::move(on_accept))
 {
@@ -53,7 +54,7 @@ int Acceptor::Listen(int backlog)
     UniqueFd idle = OpenIdleFd();
     if (!idle.valid())
         return errno;
-    if (const int e = loop_.Add(this, fd.get(), EPOLLIN); e != 0)
+    if (const int e = loop_.watcher()->Watch(fd.get(), POLLIN, event_source_); e != 0)
         return e;
 
     std::optional<Endpoint> local;
@@ -70,7 +71,7 @@ void Acceptor::Stop()
 {
     if (!listening_)
         return;
-    loop_.Del(listen_fd_.get());
+    loop_.watcher()->Unwatch(listen_fd_.get(), event_source_);
     if (endpoint_.kind() == Endpoint::Kind::Unix)
         uds::RemoveSocketFile(endpoint_);
     listen_fd_.reset();

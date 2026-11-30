@@ -1,8 +1,5 @@
 #include "base/net/loop/event_loop.h"
 
-#include <sys/eventfd.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <cerrno>
 #include <climits>
@@ -29,21 +26,13 @@ int EventLoop::Init(const EventLoopOptions& options)
 {
     if (options.max_connections == 0 || options.max_connections > ConnectionTable::kMaxCapacity)
         return EINVAL;
-    UniqueFd ep(::epoll_create1(EPOLL_CLOEXEC));
-    if (!ep.valid())
-        return errno;
-    UniqueFd wake(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
-    if (!wake.valid())
-        return errno;
-    epoll_event ev{};
-    ev.events = EPOLLIN;
-    ev.data.ptr = &wake_handler_;
-    if (::epoll_ctl(ep.get(), EPOLL_CTL_ADD, wake.get(), &ev) != 0)
-        return errno;
+    std::unique_ptr<IEventBackend> backend = CreateEventBackend(options.backend);
+    if (const int e = backend->Init(); e != 0)
+        return e;
     options_ = options;
     table_ = std::make_unique<ConnectionTable>(options.max_connections);
-    epfd_ = std::move(ep);
-    wakefd_ = std::move(wake);
+    backend_ = std::move(backend);
+    watcher_ = backend_->watcher();
     return 0;
 }
 
@@ -136,43 +125,7 @@ void EventLoop::Wake()
 {
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if (sleeping_.exchange(false, std::memory_order_seq_cst))
-    {
-        const std::uint64_t one = 1;
-        if (::write(wakefd_.get(), &one, sizeof(one)) != static_cast<ssize_t>(sizeof(one)) && errno != EAGAIN)
-            LOG_FATAL("eventfd 写失败 errno={}", errno);
-    }
-}
-
-void EventLoop::DrainWakeFd()
-{
-    std::uint64_t v;
-    // 水平触发下不读空会一直就绪、空转。非阻塞：已经被读空时得到 EAGAIN，忽略。
-    (void)!::read(wakefd_.get(), &v, sizeof(v));
-}
-
-// ---- epoll ----
-
-int EventLoop::Add(IPollable* p, int fd, std::uint32_t events)
-{
-    epoll_event ev{};
-    ev.events = events;
-    ev.data.ptr = p;
-    return ::epoll_ctl(epfd_.get(), EPOLL_CTL_ADD, fd, &ev) == 0 ? 0 : errno;
-}
-
-void EventLoop::Mod(IPollable* p, int fd, std::uint32_t events)
-{
-    epoll_event ev{};
-    ev.events = events;
-    ev.data.ptr = p;
-    if (::epoll_ctl(epfd_.get(), EPOLL_CTL_MOD, fd, &ev) != 0)
-        LOG_FATAL("epoll_ctl(MOD) 失败 fd={} errno={}", fd, errno);
-}
-
-void EventLoop::Del(int fd)
-{
-    if (::epoll_ctl(epfd_.get(), EPOLL_CTL_DEL, fd, nullptr) != 0)
-        LOG_FATAL("epoll_ctl(DEL) 失败 fd={} errno={}", fd, errno);
+        backend_->Wake();
 }
 
 // ---- 定时器 ----
@@ -239,19 +192,19 @@ void EventLoop::RunTimers()
 
 // ---- 连接持有与回收 ----
 
-void EventLoop::QueueClose(IConnection* conn) { closing_.push_back(conn); }
+void EventLoop::QueueClose(std::uint32_t slot) { closing_slots_.push_back(slot); }
 
 void EventLoop::ProcessClosing()
 {
     // OnClosed 里可能又关闭别的连接，所以循环到列表为空。
-    while (!closing_.empty())
+    while (!closing_slots_.empty())
     {
-        std::vector<IConnection*> batch;
-        batch.swap(closing_);
-        for (IConnection* c : batch)
-            c->NotifyClosed();
-        for (IConnection* c : batch)
-            table_->Reclaim(c->slot_index()); // 销毁连接（fd 随之关闭），槽的 generation + 1
+        std::vector<std::uint32_t> batch;
+        batch.swap(closing_slots_);
+        for (const std::uint32_t slot : batch)
+            table_->At(slot)->NotifyClosed();
+        for (const std::uint32_t slot : batch)
+            table_->Reclaim(slot); // 销毁连接（fd 随之关闭），槽的 generation + 1
     }
 }
 
@@ -451,9 +404,8 @@ void EventLoop::RunOnce(int timeout_ms)
     const std::size_t pending = tasks_.TryDequeueBulk(batch_.begin(), kTaskBatch);
     const int wait_ms = pending > 0 ? 0 : WaitMs(timeout_ms);
 
-    epoll_event events[kMaxEvents];
-    const int n = ::epoll_wait(epfd_.get(), events, kMaxEvents, wait_ms);
-    // 无论被什么唤醒，醒来先清标志，再（在分发到唤醒 fd 时）读空 eventfd。
+    (void)backend_->Wait(wait_ms);
+    // 无论被什么唤醒，醒来先清标志，再（在分发到唤醒源时）读空唤醒计数。
     sleeping_.store(false, std::memory_order_seq_cst);
 
     // lag 量的是真实耗时，所以不用可注入的假时钟。
@@ -461,8 +413,7 @@ void EventLoop::RunOnce(int timeout_ms)
     if (idle_active_ > 0)
         cached_now_ = Now();
 
-    for (int i = 0; i < n; ++i)
-        static_cast<IPollable*>(events[i].data.ptr)->OnEvents(events[i].events);
+    backend_->Dispatch();
 
     RunTasks(pending);
     RunTimers();
