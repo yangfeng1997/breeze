@@ -186,7 +186,7 @@ void EventLoop::DropCancelledTimers()
     }
 }
 
-int EventLoop::WaitMs(int timeout_ms)
+int EventLoop::NextTimeoutMs(int timeout_ms)
 {
     DropCancelledTimers();
     if (timers_.empty())
@@ -341,17 +341,16 @@ void EventLoop::CloseAllConnections()
 
 std::size_t EventLoop::RunSendRun(std::size_t i, std::size_t n)
 {
-    static_assert(kMaxStaged == kMaxSendBatch);
-    const ConnectionHandle h = batch_[i].handle;
+    const ConnectionHandle h = task_batch_[i].handle;
     std::size_t k = 0;
     std::size_t j = i;
-    for (; j < n && k < kMaxStaged && IsSendTo(batch_[j], h); ++j)
-        staged_[k++] = std::move(batch_[j].payload);
+    for (; j < n && k < kMaxSendBatch && IsSendTo(task_batch_[j], h); ++j)
+        send_batch_[k++] = std::move(task_batch_[j].payload);
     // 第二道校验同 RunTask：句柄在投递之后、执行之前可能已经换代，迟到的任务丢弃。
     if (IConnection* c = table_->Current(h.slot(), h.generation()))
-        c->SendBatchFromTask(std::span<SharedBuffer>(staged_.data(), k));
+        c->SendBatchFromTask(std::span<SharedBuffer>(send_batch_.data(), k));
     for (std::size_t x = 0; x < k; ++x)
-        staged_[x] = SharedBuffer{}; // 连接已关闭时没人接管：别让缓冲多活一轮
+        send_batch_[x] = SharedBuffer{}; // 连接已关闭时没人接管：别让缓冲多活一轮
     return j;
 }
 
@@ -402,18 +401,18 @@ void EventLoop::RunTasks(std::size_t n)
     {
         for (std::size_t i = 0; i < n; ++i)
         {
-            const Task& cur = batch_[i];
-            if (cur.kind == Task::Kind::Conn && cur.op == Op::Send && i + 1 < n && IsSendTo(batch_[i + 1], cur.handle))
+            const Task& cur = task_batch_[i];
+            if (cur.kind == Task::Kind::Conn && cur.op == Op::Send && i + 1 < n && IsSendTo(task_batch_[i + 1], cur.handle))
             {
                 i = RunSendRun(i, n) - 1;
                 continue;
             }
-            Task t = std::move(batch_[i]);
+            Task t = std::move(task_batch_[i]);
             RunTask(t);
         }
-        if (round >= kMaxTaskRounds)
+        if (round >= kMaxExtraTaskBatches)
             return;
-        n = tasks_.TryDequeueBulk(batch_.begin(), kTaskBatch);
+        n = tasks_.TryDequeueBulk(task_batch_.begin(), kTaskBatch);
         if (n == 0)
             return;
     }
@@ -427,8 +426,8 @@ void EventLoop::RunOnce(int timeout_ms)
     // 睡前：先声明"我要睡了"，再复查队列。复查取出了任务就不睡，只做一次非阻塞的 epoll_wait。
     sleeping_.store(true, std::memory_order_seq_cst);
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    const std::size_t pending = tasks_.TryDequeueBulk(batch_.begin(), kTaskBatch);
-    const int wait_ms = pending > 0 ? 0 : WaitMs(timeout_ms);
+    const std::size_t pending = tasks_.TryDequeueBulk(task_batch_.begin(), kTaskBatch);
+    const int wait_ms = pending > 0 ? 0 : NextTimeoutMs(timeout_ms);
 
     (void)backend_->Wait(wait_ms);
     // 无论被什么唤醒，醒来先清标志，再（在分发到唤醒源时）读空唤醒计数。
@@ -459,7 +458,7 @@ void EventLoop::Run()
     // 把已排队任务处理完，才能兑现“已投递任务在 Run 返回前执行”，也让跨 loop 的排空任务先于线程退出。
     for (;;)
     {
-        const std::size_t n = tasks_.TryDequeueBulk(batch_.begin(), kTaskBatch);
+        const std::size_t n = tasks_.TryDequeueBulk(task_batch_.begin(), kTaskBatch);
         if (n == 0)
             break;
         RunTasks(n);

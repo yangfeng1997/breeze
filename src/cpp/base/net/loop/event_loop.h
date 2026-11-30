@@ -22,6 +22,7 @@
 #include "base/buffer/shared_buffer.h"
 #include "base/net/connection/connection_handle.h"
 #include "base/net/connection/connection_options.h"
+#include "base/net/connection/send_batch.h"
 #include "base/net/endpoint/peer_info.h"
 #include "base/net/io/event_backend_factory.h"
 #include "base/net/loop/connection_table.h"
@@ -194,11 +195,11 @@ private:
     [[nodiscard]] int InitWith(const EventLoopOptions& options, std::unique_ptr<IEventBackend> backend);
     void BindLoopThread();
     void Wake();
-    int WaitMs(int timeout_ms);
+    int NextTimeoutMs(int timeout_ms);
     void RunTask(Task& t);
     void RunTasks(std::size_t n);
     // 批内合并：RunTasks 在已取出的这一批里向前看，**相邻的、发往同一条连接的** Send 收成一次交给连接
-    // （IConnection::SendBatchFromTask，至多 kMaxStaged 条）。从 i 起执行这一段，返回段尾的下一个下标。
+    // （IConnection::SendBatchFromTask，至多 kMaxSendBatch 条）。从 i 起执行这一段，返回段尾的下一个下标。
     // 只看相邻：中间夹了别的任务就不合并，所以任务的相对顺序与逐条执行完全一致；单条 Send 走原路径，不多走一步。
     std::size_t RunSendRun(std::size_t i, std::size_t n);
     static bool IsSendTo(const Task& t, ConnectionHandle h) noexcept
@@ -216,8 +217,8 @@ private:
     static constexpr std::uint32_t kIdleScanSlices = 10;
 
     static constexpr std::size_t kTaskBatch = 64;
-    static constexpr std::size_t kMaxStaged = 16; // = kMaxSendBatch（event_loop.cpp 里 static_assert）
-    static constexpr int kMaxTaskRounds = 4; // 每轮最多处理 4 批任务
+    // 睡前复查已经取出的那一批之外，每轮最多再取这么多批（每批 kTaskBatch 个），所以一轮最多处理 1 + 4 批。
+    static constexpr int kMaxExtraTaskBatches = 4;
 
     NowFn now_;
     EventLoopOptions options_;
@@ -231,8 +232,8 @@ private:
     //   生产者：入队 → fence → if (sleeping.exchange(false)) 写 eventfd
     std::atomic<bool> sleeping_{false};
     MpscQueue<Task> tasks_;
-    std::array<Task, kTaskBatch> batch_; // loop 线程专用，复用避免每轮构造
-    std::array<SharedBuffer, kMaxStaged> staged_; // 合并 Send 时的暂存，loop 线程专用，不分配
+    std::array<Task, kTaskBatch> task_batch_; // loop 线程专用，复用避免每轮构造
+    std::array<SharedBuffer, kMaxSendBatch> send_batch_; // 合并 Send 时的暂存，loop 线程专用，不分配
 
     std::atomic<std::thread::id> loop_tid_{};
     std::atomic<std::uint64_t> iterations_{0};

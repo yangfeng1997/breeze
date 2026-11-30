@@ -116,7 +116,7 @@ private:
     Backoff backoff_;
 
     Phase phase_ = Phase::Idle;
-    ConnectionHandle connecting_; // 握手期的连接（Stop 要能关掉它）；握手完成或失败后清空。只在 loop 线程访问
+    ConnectionHandle handshaking_handle_; // 握手期的连接（Stop 要能关掉它）；握手完成或失败后清空。只在 loop 线程访问
     bool running_ = false;
     bool start_when_closed_ = false; // Stop 之后马上又 Start：旧连接的 OnClosed 回调之后再开始新的尝试
     std::atomic<bool> awaiting_closed_{false};

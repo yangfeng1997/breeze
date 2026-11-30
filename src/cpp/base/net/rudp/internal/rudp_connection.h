@@ -88,7 +88,7 @@ public:
     void CloseGracefully(std::chrono::milliseconds timeout) override;
     void PauseRead() override;
     void ResumeRead() override;
-    void SetContext(std::unique_ptr<ConnectionContext> ctx) noexcept override { ctx_ = std::move(ctx); }
+    void SetContext(std::unique_ptr<ConnectionContext> ctx) noexcept override { context_ = std::move(ctx); }
     bool IsConnected() const noexcept override { return state_ == State::Connected; }
     bool IsPaused() const noexcept override { return paused_; }
     const PeerInfo& peer() const noexcept override { return peer_; }
@@ -143,7 +143,7 @@ private:
                    std::uint32_t slot_index,
                    ConnectionHandle handle);
 
-    ConnectionContext* context() const noexcept override { return ctx_.get(); }
+    ConnectionContext* context() const noexcept override { return context_.get(); }
     void SendFromTask(SharedBuffer payload) override;
     void CloseFromTask(CloseReason reason) override { CloseWith(reason, 0); }
     void CloseIdle() override { CloseWith(CloseReason::IdleTimeout, 0); }
@@ -191,7 +191,7 @@ private:
 
     PeerInfo peer_;
     const ConnectionHandle handle_;
-    std::unique_ptr<ConnectionContext> ctx_;
+    std::unique_ptr<ConnectionContext> context_;
     std::uint64_t grace_timer_ = 0; // CloseGracefully 的超时定时器（EventLoop::TimerId），0 = 没有
     CloseReason close_reason_ = CloseReason::LocalClose;
     int close_errno_ = 0;

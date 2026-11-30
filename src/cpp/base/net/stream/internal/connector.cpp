@@ -129,16 +129,16 @@ void Connector::Stop()
             c->Close();
         awaiting_closed_.store(true, std::memory_order_release);
     }
-    else if (connecting_.valid())
+    else if (handshaking_handle_.valid())
     {
         // 握手期的半开连接：句柄还没发布，要另外关它。它没有 OnClosed，收尾通知走 OnHandshakeFailed，
         // 同样要等它回调之后才能销毁本对象，所以也置 awaiting_closed_。
-        if (IConnection* c = loop_.table().Current(connecting_.slot(), connecting_.generation()))
+        if (IConnection* c = loop_.table().Current(handshaking_handle_.slot(), handshaking_handle_.generation()))
         {
             c->Close();
             awaiting_closed_.store(true, std::memory_order_release);
         }
-        connecting_ = {};
+        handshaking_handle_ = {};
     }
     phase_ = Phase::Idle;
 }
@@ -227,17 +227,17 @@ void Connector::OnSocketConnected(UniqueFd fd)
                                                    {.observer = this, .layer = tls_.get(), .role = LayerRole::Client});
     // 句柄、Connected、退避重置都等握手完成（OnEstablished，在 OnConnected 之前）才做；没有握手的连接就在下面的 Establish 里。
     phase_ = Phase::Handshaking;
-    connecting_ = c->handle();
+    handshaking_handle_ = c->handle();
     if (c->Establish())
         return;
     // epoll 登记失败：连接已被标记关闭，没有任何回调（包括 OnClosed 与握手失败通知）。
-    connecting_ = {};
+    handshaking_handle_ = {};
     Failed(ENOMEM);
 }
 
 void Connector::OnEstablished(IConnection& c)
 {
-    connecting_ = {};
+    handshaking_handle_ = {};
     // 句柄先于 OnConnected 发布：OnConnected 里就能经 StreamClient::Send 发数据。
     handle_.store(c.handle().raw(), std::memory_order_release);
     phase_ = Phase::Connected;
@@ -286,7 +286,7 @@ void Connector::OnConnectionClosed(IConnection& c, CloseReason reason, int sys_e
 
 void Connector::OnHandshakeFailed(int mapped_errno) noexcept
 {
-    connecting_ = {};
+    handshaking_handle_ = {};
     if (AfterConnectionGone())
         return;
     Failed(mapped_errno); // 握手失败按连接失败处理：退避重试 + on_connect_failed（will_retry 照旧）

@@ -86,11 +86,11 @@ StreamConnection* StreamConnection::Create(EventLoop& loop,
 {
     loop.AssertInLoopThread();
 
-    // 热区布局守卫：在 in_ 之前插成员会让热字段整体后移，每条消息多碰缓存行（docs/网络库设计.md §9.1 / §9.3），
+    // 热区布局守卫：在 input_buffer_ 之前插成员会让热字段整体后移，每条消息多碰缓存行（docs/网络库设计.md §9.1 / §9.3），
     // 而测试都能过、只有 10 万连接的压测才看得出来。带虚函数的类用 offsetof 是 conditionally-supported，
     // clang / gcc 默认警告，这里局部关掉；写在成员函数里是因为要访问私有成员。新增状态放冷区（末尾），不动这个数。
     // 72 → 88：在 vptr 之后放 24 字节的 driver_（事件源 16 + fd + 两个标志，分发每个事件先读它，放第一条缓存行里），
-    // 其后热字段整体后移 16；热区仍是 [0, 128)：out_ 在 [120, 128)，peer_ 从 128 起（冷区）。布局冻结见实施记录的基线表。
+    // 其后热字段整体后移 16；热区仍是 [0, 128)：output_queue_ 在 [120, 128)，peer_ 从 128 起（冷区）。布局冻结见实施记录的基线表。
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
@@ -98,9 +98,9 @@ StreamConnection* StreamConnection::Create(EventLoop& loop,
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 #endif
-    static_assert(offsetof(StreamConnection, in_) == 88, "StreamConnection 的热区布局变了：见上面的注释");
-    static_assert(offsetof(StreamConnection, out_) + sizeof(StreamConnection::out_) == 128,
-                  "StreamConnection 的热区超出了 128 字节：out_ 的空队列检查每次 Send 都读，不能掉到第三条缓存行");
+    static_assert(offsetof(StreamConnection, input_buffer_) == 88, "StreamConnection 的热区布局变了：见上面的注释");
+    static_assert(offsetof(StreamConnection, output_queue_) + sizeof(StreamConnection::output_queue_) == 128,
+                  "StreamConnection 的热区超出了 128 字节：output_queue_ 的空队列检查每次 Send 都读，不能掉到第三条缓存行");
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #elif defined(__GNUC__)
@@ -140,7 +140,7 @@ StreamConnection* StreamConnection::Create(EventLoop& loop,
     else
         conn.reset(new PlainStreamConnection(
             loop, std::move(fd), std::move(peer), handler, std::move(codec), options, table.slot(slot), slot, handle));
-    conn->observer_ = extras.observer;
+    conn->handshake_observer_ = extras.observer;
     StreamConnection* raw = conn.get();
     table.Install(slot, std::move(conn));
     return raw;
@@ -212,10 +212,10 @@ bool StreamConnection::Establish()
         // 先于 Attach / OnEstablish 记账：它们里面出错关闭时，握手失败的统计与通知才对得上。
         Set(Flag::HandshakeStarted);
         LoopStats::Bump(loop_.stats().handshaking);
-        timer_ = loop_.RunAfter(std::chrono::milliseconds(handshake_timeout_ms_),
+        deadline_timer_ = loop_.RunAfter(std::chrono::milliseconds(handshake_timeout_ms_),
                                 [this]
                                 {
-                                    timer_ = 0;
+                                    deadline_timer_ = 0;
                                     CloseWith(CloseReason::IdleTimeout, 0); // 握手超时（原因只在内部用，见 NotifyClosed）
                                 });
     }
@@ -232,10 +232,10 @@ void StreamConnection::NotifyConnected()
     if (Has(Flag::HandshakeStarted))
     {
         LoopStats::Drop(loop_.stats().handshaking);
-        if (timer_ != 0)
+        if (deadline_timer_ != 0)
         {
-            loop_.Cancel(timer_); // 握手超时定时器；握手期间不会优雅关闭，所以 timer_ 只可能是它
-            timer_ = 0;
+            loop_.Cancel(deadline_timer_); // 握手超时定时器；握手期间不会优雅关闭，所以 deadline_timer_ 只可能是它
+            deadline_timer_ = 0;
         }
     }
     notified_connected_ = true;
@@ -332,20 +332,20 @@ void PlainStreamConnection::HandleRead()
         loop_.TouchIdle(slot_index_);
 
     const std::span<std::byte> fresh(buf, static_cast<std::size_t>(n));
-    if (in_.ReadableBytes() == 0)
+    if (input_buffer_.ReadableBytes() == 0)
     {
         // 常见路径：没有遗留的半帧，直接从线程本地缓冲分帧，不碰每连接的缓冲；只有尾部的半个帧才拷进去。
         const std::size_t used = DecodeAllInline(fresh);
         if (used < fresh.size() && state_ != State::Disconnected)
-            in_.Append(fresh.subspan(used));
+            input_buffer_.Append(fresh.subspan(used));
         return;
     }
 
-    // 上次留下了半个帧：拼上新数据再解。回调看到的视图在 in_ 里，回调期间 in_ 不会被改动（Send 不碰它）。
-    in_.Append(fresh);
-    in_.Consume(DecodeAllInline(in_.ReadableMut()));
-    if (in_.ReadableBytes() == 0 && in_.Capacity() > kShrinkAbove)
-        in_.ShrinkIfEmpty(0);
+    // 上次留下了半个帧：拼上新数据再解。回调看到的视图在 input_buffer_ 里，回调期间 input_buffer_ 不会被改动（Send 不碰它）。
+    input_buffer_.Append(fresh);
+    input_buffer_.Consume(DecodeAllInline(input_buffer_.ReadableMut()));
+    if (input_buffer_.ReadableBytes() == 0 && input_buffer_.Capacity() > kShrinkAbove)
+        input_buffer_.ShrinkIfEmpty(0);
 }
 
 // ---- 写 ----
@@ -399,7 +399,7 @@ void PlainStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads)
         for (SharedBuffer& p : payloads)
             SendFromTask(std::move(p));
     };
-    if (count < 2 || count > kMaxSendBatch || !out_.empty())
+    if (count < 2 || count > kMaxSendBatch || !output_queue_.empty())
         return one_by_one();
 
     loop_.AssertInLoopThread();
@@ -437,7 +437,7 @@ void PlainStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads)
     }
     for (; i < count; ++i) // 没写完的：第一帧带已写出的偏移，其后整帧入队，保序
     {
-        Pending& p = out_.emplace_back();
+        PendingFrame& p = output_queue_.emplace_back();
         p.header = headers[i];
         p.header_len = static_cast<std::uint8_t>(header_len[i]);
         p.payload = std::move(payloads[i]);
@@ -445,7 +445,7 @@ void PlainStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads)
         left = 0;
         LoopStats::Bump(loop_.stats().messages_out);
     }
-    if (!out_.empty() && !driver_.want_write())
+    if (!output_queue_.empty() && !driver_.want_write())
         SetWriteInterest(true);
 }
 
@@ -471,9 +471,9 @@ SendResult PlainStreamConnection::SendImpl(std::span<const std::byte> payload, S
     }
 
     std::size_t written = 0;
-    if (out_.empty())
+    if (output_queue_.empty())
     {
-        // 写队列为空：先直接写，不经过 EPOLLOUT。整帧写完（最常见）就不用构造 Pending。
+        // 写队列为空：先直接写，不经过 EPOLLOUT。整帧写完（最常见）就不用构造 PendingFrame。
         iovec iov[2];
         const int cnt = FillIov(header.data(), header_len, payload, 0, iov);
         const ssize_t n = driver_.WriteV(iov, cnt);
@@ -508,7 +508,7 @@ SendResult PlainStreamConnection::SendImpl(std::span<const std::byte> payload, S
             return SendResult::Closed;
         }
     }
-    Pending& p = out_.emplace_back();
+    PendingFrame& p = output_queue_.emplace_back();
     p.header = header;
     p.header_len = static_cast<std::uint8_t>(header_len);
     p.payload = owned != nullptr ? std::move(*owned) : SharedBuffer::CopyFrom(payload);
@@ -521,12 +521,12 @@ SendResult PlainStreamConnection::SendImpl(std::span<const std::byte> payload, S
 
 void PlainStreamConnection::HandleWrite()
 {
-    while (!out_.empty())
+    while (!output_queue_.empty())
     {
         iovec iov[kMaxIov];
         int cnt = 0;
         std::size_t offered = 0;
-        for (auto it = out_.begin(); it != out_.end() && cnt + 2 <= kMaxIov; ++it)
+        for (auto it = output_queue_.begin(); it != output_queue_.end() && cnt + 2 <= kMaxIov; ++it)
         {
             cnt += FillIov(it->header.data(), it->header_len, it->payload.bytes(), it->consumed_bytes, iov + cnt);
             offered += it->Total() - it->consumed_bytes;
@@ -558,7 +558,7 @@ void PlainStreamConnection::WriteRaw(std::span<const std::byte> bytes)
         return;
 
     std::size_t written = 0;
-    if (out_.empty())
+    if (output_queue_.empty())
     {
         iovec iov{const_cast<std::byte*>(bytes.data()), bytes.size()};
         const ssize_t n = driver_.WriteV(&iov, 1);
@@ -582,7 +582,7 @@ void PlainStreamConnection::WriteRaw(std::span<const std::byte> bytes)
         CloseWith(CloseReason::SlowConsumer, 0);
         return;
     }
-    Pending& p = out_.emplace_back();
+    PendingFrame& p = output_queue_.emplace_back();
     p.header_len = 0; // 没有帧头：Total() 就是 payload.size()，HandleWrite 的 FillIov / 记账都照常
     p.payload = SharedBuffer::CopyFrom(bytes);
     p.consumed_bytes = written;
@@ -645,14 +645,14 @@ void StreamConnection::CloseGracefully(std::chrono::milliseconds timeout)
     if (paused_)
         StreamConnection::ResumeRead(); // 暂停着读不到对端在 FIN 之前发来的最后几条消息（对端 FIN 后内核报 EPOLLHUP，会直接关掉）。
                                         // 显式调基类版本：本类不再是 final，不限定的话是虚调用，不能内联
-    timer_ = loop_.RunAfter(timeout,
+    deadline_timer_ = loop_.RunAfter(timeout,
                             [this]
                             {
-                                timer_ = 0;
+                                deadline_timer_ = 0;
                                 CloseWith(CloseReason::LocalClose, 0); // 对端没在期限内关闭：强关
                             });
     codec_->OnClosing(); // codec 可以在这里 SendRaw 它自己的关闭帧（WebSocket 的 Close 1001）
-    if (state_ == State::Disconnecting && out_.empty())
+    if (state_ == State::Disconnecting && output_queue_.empty())
         FinishWrites(); // 否则由 HandleWrite 在队列排空时做
 }
 
@@ -668,15 +668,15 @@ void StreamConnection::CloseAfterFlush(CloseReason reason, int code)
     slot_.state.store(ConnectionTable::State::Disconnecting, std::memory_order_release); // 跨线程 Send 从此得到 Closed
     if (paused_)
         StreamConnection::ResumeRead();
-    if (timer_ != 0)
-        loop_.Cancel(timer_); // 可能是还没取消的握手超时（codec 在握手中途拒绝对端并要求写完错误应答再关）
-    timer_ = loop_.RunAfter(kCloseAfterFlushGrace,
+    if (deadline_timer_ != 0)
+        loop_.Cancel(deadline_timer_); // 可能是还没取消的握手超时（codec 在握手中途拒绝对端并要求写完错误应答再关）
+    deadline_timer_ = loop_.RunAfter(kCloseAfterFlushGrace,
                             [this]
                             {
-                                timer_ = 0;
+                                deadline_timer_ = 0;
                                 CloseWith(CloseReason::LocalClose, 0); // 对端没在期限内关闭：强关，原因仍是记下的那个
                             });
-    if (out_.empty())
+    if (output_queue_.empty())
         FinishWrites();
 }
 
@@ -700,10 +700,10 @@ void StreamConnection::CloseWith(CloseReason reason, int sys_errno)
     // 下面几件都要在回收之前做完：定时器里捕获着 this；握手中数、暂停数与空闲登记是 loop 级的计数。
     if (Has(Flag::HandshakeStarted) && HandshakePending())
         LoopStats::Drop(loop_.stats().handshaking);
-    if (timer_ != 0)
+    if (deadline_timer_ != 0)
     {
-        loop_.Cancel(timer_);
-        timer_ = 0;
+        loop_.Cancel(deadline_timer_);
+        deadline_timer_ = 0;
     }
     if (paused_)
     {
@@ -731,8 +731,8 @@ void StreamConnection::NotifyClosed()
         if (close_reason_ != CloseReason::LocalClose) // 主动关闭（Stop / 停机）不算失败
             LoopStats::Bump(loop_.stats().handshake_failed[static_cast<std::size_t>(ClassifyHandshakeFailure(close_reason_))]);
         LOG_DEBUG("handshake failed {} reason={} errno={}", handle_.ToString(), ToString(close_reason_), close_errno_);
-        if (observer_ != nullptr)
-            observer_->OnHandshakeFailed(MapHandshakeErrno(close_reason_, close_errno_));
+        if (handshake_observer_ != nullptr)
+            handshake_observer_->OnHandshakeFailed(MapHandshakeErrno(close_reason_, close_errno_));
         return;
     }
     LoopStats::Bump(loop_.stats().closed[static_cast<std::size_t>(close_reason_)]);

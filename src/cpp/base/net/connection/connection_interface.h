@@ -22,6 +22,7 @@
 #include "base/net/connection/connection_context.h"
 #include "base/net/connection/connection_handle.h"
 #include "base/net/connection/connection_handler_interface.h"
+#include "base/net/connection/send_batch.h"
 #include "base/net/connection/send_result.h"
 #include "base/net/endpoint/peer_info.h"
 
@@ -29,9 +30,6 @@ namespace breeze
 {
 
 class EventLoop;
-
-// EventLoop 一次攒给同一条连接的 Send 条数上限（一帧占两个 iovec，16 条 = 32 个，远小于 IOV_MAX）。
-inline constexpr std::size_t kMaxSendBatch = 16;
 
 class IConnection
 {

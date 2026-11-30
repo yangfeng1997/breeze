@@ -80,7 +80,7 @@ public:
     void CloseGracefully(std::chrono::milliseconds timeout) override;
     void PauseRead() override;
     void ResumeRead() override;
-    void SetContext(std::unique_ptr<ConnectionContext> ctx) noexcept override { ctx_ = std::move(ctx); }
+    void SetContext(std::unique_ptr<ConnectionContext> ctx) noexcept override { context_ = std::move(ctx); }
     bool IsConnected() const noexcept override { return state_ == State::Connected; }
     bool IsPaused() const noexcept override { return paused_; }
     const PeerInfo& peer() const noexcept override { return peer_; }
@@ -112,7 +112,7 @@ protected:
     // 待发送的一帧：内联帧头 + 共享的 payload；consumed_bytes 是已经交给“下一级”的字节数（帧头 + payload 合计）：
     // Plain 的下一级是内核（已写出的），Layered 的下一级是 TLS 层（已加密的明文）。
     // 队列里每一项的 payload.size() 都已计入槽的 pending_bytes，整条消费完（或连接回收）时才减。
-    struct Pending
+    struct PendingFrame
     {
         std::array<std::byte, kMaxFrameHeaderSize> header{};
         std::uint8_t header_len = 0;
@@ -130,13 +130,13 @@ protected:
     {
         while (n > 0)
         {
-            Pending& f = out_.front();
+            PendingFrame& f = output_queue_.front();
             const std::size_t remain = f.Total() - f.consumed_bytes;
             if (n >= remain)
             {
                 n -= remain;
                 slot_.pending_bytes.fetch_sub(f.payload.size(), std::memory_order_relaxed);
-                out_.pop_front();
+                output_queue_.pop_front();
             }
             else
             {
@@ -164,7 +164,7 @@ protected:
     }
 
     // 以下由 EventLoop 经 IConnection 接口调用。
-    ConnectionContext* context() const noexcept override { return ctx_.get(); }
+    ConnectionContext* context() const noexcept override { return context_.get(); }
     void CloseFromTask(CloseReason reason) override { CloseWith(reason, 0); }
     void CloseIdle() override { CloseWith(CloseReason::IdleTimeout, 0); }
     void NotifyClosed() override;
@@ -229,7 +229,7 @@ protected:
     // 核对。新增状态一律放冷区（末尾），子类也不得在热区加字段。
     // driver_（fd、事件源、是否登记、是否关注可写）紧跟 vptr：分发每个事件都先读它的事件源，放在第一条缓存行里不多碰一条线。
     // 它占 24 字节，原来的 event_source_(16) + fd_(4，补齐 8) + 两个标志正好是这个数，其后的热字段偏移与拆出之前完全一致：
-    // 热区仍然是 [0, 128)，in_ 偏移 88（见 stream_connection.cpp 的 static_assert）。由叶子类的构造函数绑定到自己的 OnEvents。
+    // 热区仍然是 [0, 128)，input_buffer_ 偏移 88（见 stream_connection.cpp 的 static_assert）。由叶子类的构造函数绑定到自己的 OnEvents。
     StreamDriver driver_;
     EventLoop& loop_;
     IConnectionHandler& handler_;
@@ -242,21 +242,21 @@ protected:
     bool paused_ = false;             // PauseRead 生效中（关注事件里不带 POLLIN）
     bool idle_registered_ = false;    // 在 EventLoop 的空闲检测里登记过
     bool notified_connected_ = false; // 回调过 OnConnected 才会回调 OnClosed
-    Buffer in_;
+    Buffer input_buffer_;
     // 发送队列：惰性创建、排空即释放。几乎所有连接的队列永远是空的，而 libstdc++ 的空 std::deque 一构造就是 2 次 new、
     // 576 字节，占每连接约 62% 的内存；现在空队列只占一个指针。empty() 只读这个指针。
-    LazyQueue<Pending> out_;
+    LazyQueue<PendingFrame> output_queue_;
 
     PeerInfo peer_;
     const ConnectionHandle handle_;
-    std::unique_ptr<ConnectionContext> ctx_;
+    std::unique_ptr<ConnectionContext> context_;
     // 握手超时与 CloseGracefully / CloseAfterFlush 的超时共用这一个定时器（EventLoop::TimerId），0 = 没有：
     // 握手期间不会优雅关闭（CloseGracefully 对未握手完成的连接等于 Close），两者不会同时存在。
-    std::uint64_t timer_ = 0;
+    std::uint64_t deadline_timer_ = 0;
     CloseReason close_reason_ = CloseReason::LocalClose;
     int close_errno_ = 0;
     // ---- 以下是握手阶段新增的冷区状态 ----
-    IHandshakeObserver* observer_ = nullptr; // 只有 Connector 的连接才有
+    IHandshakeObserver* handshake_observer_ = nullptr; // 只有 Connector 的连接才有
     CodecHostAdapter host_{*this};
     const std::uint32_t handshake_timeout_ms_;
     std::uint16_t flags_ = 0; // Flag 的位

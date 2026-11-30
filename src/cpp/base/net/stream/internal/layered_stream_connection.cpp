@@ -86,8 +86,8 @@ void LayeredStreamConnection::HandleLayerStatus(LayerStatus st)
             return;
         case LayerStatus::HandshakeDone:
             HandshakeSourceDone(Flag::LayerHandshaking);
-            // 握手期间 codec 的 SendRaw 先排进了 out_（那时不能加密）：层就绪了，把它们写出去。
-            if (state_ != State::Disconnected && !out_.empty())
+            // 握手期间 codec 的 SendRaw 先排进了 output_queue_（那时不能加密）：层就绪了，把它们写出去。
+            if (state_ != State::Disconnected && !output_queue_.empty())
                 HandleWrite();
             return;
         case LayerStatus::PeerShutdown:
@@ -127,18 +127,18 @@ void LayeredStreamConnection::FlushWireBestEffort()
 
 void LayeredStreamConnection::OnPlainChunk(std::span<std::byte> fresh)
 {
-    if (in_.ReadableBytes() == 0)
+    if (input_buffer_.ReadableBytes() == 0)
     {
         // 没有遗留的半帧：直接从层交来的明文分帧，只有尾部的半个帧才拷进每连接的缓冲。
         const std::size_t used = DecodeAll(fresh);
         if (used < fresh.size() && state_ != State::Disconnected)
-            in_.Append(fresh.subspan(used));
+            input_buffer_.Append(fresh.subspan(used));
         return;
     }
-    in_.Append(fresh);
-    in_.Consume(DecodeAll(in_.ReadableMut()));
-    if (in_.ReadableBytes() == 0 && in_.Capacity() > kShrinkAbove)
-        in_.ShrinkIfEmpty(0);
+    input_buffer_.Append(fresh);
+    input_buffer_.Consume(DecodeAll(input_buffer_.ReadableMut()));
+    if (input_buffer_.ReadableBytes() == 0 && input_buffer_.Capacity() > kShrinkAbove)
+        input_buffer_.ShrinkIfEmpty(0);
 }
 
 void LayeredStreamConnection::HandleRead()
@@ -212,7 +212,7 @@ void LayeredStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads
         for (SharedBuffer& p : payloads)
             SendFromTask(std::move(p));
     };
-    if (count < 2 || count > kMaxSendBatch || encodes_payload_ || !out_.empty() || !layer_->PendingWire().empty())
+    if (count < 2 || count > kMaxSendBatch || encodes_payload_ || !output_queue_.empty() || !layer_->PendingWire().empty())
         return one_by_one();
 
     loop_.AssertInLoopThread();
@@ -239,7 +239,7 @@ void LayeredStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads
     }
     for (; i < count; ++i) // 第一帧带已加密的偏移，其后整帧入队，保序
     {
-        Pending& p = out_.emplace_back();
+        PendingFrame& p = output_queue_.emplace_back();
         p.header = headers[i];
         p.header_len = static_cast<std::uint8_t>(header_len[i]);
         p.payload = std::move(payloads[i]);
@@ -248,7 +248,7 @@ void LayeredStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads
         LoopStats::Bump(loop_.stats().messages_out);
     }
     FlushWire(); // 整段一次 send；写不完它自己注册 EPOLLOUT
-    if (state_ != State::Disconnected && !out_.empty() && !driver_.want_write())
+    if (state_ != State::Disconnected && !output_queue_.empty() && !driver_.want_write())
         SetWriteInterest(true);
 }
 
@@ -296,10 +296,10 @@ void LayeredStreamConnection::EncryptQueued()
 {
     static thread_local std::byte stage[kLayerMaxWrapBytes];
 
-    while (!out_.empty() && layer_->PendingWire().size() < kWireBudget)
+    while (!output_queue_.empty() && layer_->PendingWire().size() < kWireBudget)
     {
         // 队首帧的帧头已发完、剩下的 payload 够一个 record：直接从 payload 内存加密，不经暂存
-        Pending& front = out_.front();
+        PendingFrame& front = output_queue_.front();
         std::span<const std::byte> chunk;
         if (front.consumed_bytes >= front.header_len && front.Total() - front.consumed_bytes >= kLayerMaxWrapBytes)
         {
@@ -310,7 +310,7 @@ void LayeredStreamConnection::EncryptQueued()
         {
             // 否则把队首起若干帧的剩余部分拼进暂存，至多一个 record：积压里的小帧合并成一个 record，是免费的写合并
             std::size_t n = 0;
-            for (auto it = out_.begin(); it != out_.end() && n < kLayerMaxWrapBytes; ++it)
+            for (auto it = output_queue_.begin(); it != output_queue_.end() && n < kLayerMaxWrapBytes; ++it)
             {
                 iovec iov[2];
                 const int cnt = FillIov(it->header.data(), it->header_len, it->payload.bytes(), it->consumed_bytes, iov);
@@ -399,7 +399,7 @@ SendResult LayeredStreamConnection::SendImpl(std::span<const std::byte> payload,
     }
 
     std::size_t consumed = 0; // 已经加密的字节（帧头 + payload 合计）
-    if (out_.empty() && layer_->PendingWire().empty())
+    if (output_queue_.empty() && layer_->PendingWire().empty())
     {
         // 无积压：直写。明文被加密吃掉之后，写不完的是密文、留在层里，不需要把 payload 拷成 SharedBuffer。
         consumed = EncryptFrame(header.data(), header_len, payload, 0);
@@ -430,7 +430,7 @@ SendResult LayeredStreamConnection::SendImpl(std::span<const std::byte> payload,
             return SendResult::Closed;
         }
     }
-    Pending& p = out_.emplace_back();
+    PendingFrame& p = output_queue_.emplace_back();
     p.header = header;
     p.header_len = static_cast<std::uint8_t>(header_len);
     p.payload = owned != nullptr ? std::move(*owned) : SharedBuffer::CopyFrom(payload);
@@ -448,8 +448,8 @@ void LayeredStreamConnection::WriteRaw(std::span<const std::byte> bytes)
         return;
 
     std::size_t consumed = 0;
-    // 握手期间（层还没就绪）不能加密：先排进 out_，层就绪后由 HandleLayerStatus 写出去。
-    if (!Has(Flag::LayerHandshaking) && out_.empty() && layer_->PendingWire().empty())
+    // 握手期间（层还没就绪）不能加密：先排进 output_queue_，层就绪后由 HandleLayerStatus 写出去。
+    if (!Has(Flag::LayerHandshaking) && output_queue_.empty() && layer_->PendingWire().empty())
     {
         consumed = EncryptFrame(nullptr, 0, bytes, 0);
         if (state_ == State::Disconnected)
@@ -467,7 +467,7 @@ void LayeredStreamConnection::WriteRaw(std::span<const std::byte> bytes)
         CloseWith(CloseReason::SlowConsumer, 0);
         return;
     }
-    Pending& p = out_.emplace_back();
+    PendingFrame& p = output_queue_.emplace_back();
     p.header_len = 0;
     p.payload = SharedBuffer::CopyFrom(bytes);
     p.consumed_bytes = consumed;
@@ -484,7 +484,7 @@ void LayeredStreamConnection::HandleWrite()
             return;
         if (!layer_->PendingWire().empty())
             return; // 内核缓冲满了，等下一次 EPOLLOUT
-        if (out_.empty() || Has(Flag::LayerHandshaking))
+        if (output_queue_.empty() || Has(Flag::LayerHandshaking))
             break; // 握手期排队的 codec 原始字节，等层就绪再加密
         EncryptQueued();
         if (state_ == State::Disconnected)

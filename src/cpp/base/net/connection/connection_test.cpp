@@ -83,7 +83,7 @@ public:
     }
     void PauseRead() override { paused_ = true; }
     void ResumeRead() override { paused_ = false; }
-    void SetContext(std::unique_ptr<ConnectionContext> ctx) noexcept override { ctx_ = std::move(ctx); }
+    void SetContext(std::unique_ptr<ConnectionContext> ctx) noexcept override { context_ = std::move(ctx); }
     bool IsConnected() const noexcept override { return connected_; }
     bool IsPaused() const noexcept override { return paused_; }
     const PeerInfo& peer() const noexcept override { return peer_; }
@@ -93,7 +93,7 @@ public:
     int graceful_ms = -1;
 
 protected:
-    ConnectionContext* context() const noexcept override { return ctx_.get(); }
+    ConnectionContext* context() const noexcept override { return context_.get(); }
 
 private:
     void SendFromTask(SharedBuffer) override {}
@@ -105,7 +105,7 @@ private:
     bool paused_ = false;
     PeerInfo peer_;
     ConnectionHandle handle_;
-    std::unique_ptr<ConnectionContext> ctx_;
+    std::unique_ptr<ConnectionContext> context_;
 };
 
 // 业务回调只认接口：同一份代码对任何实现都工作。
