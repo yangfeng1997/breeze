@@ -3,8 +3,9 @@
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <condition_variable>
 #include <iterator>
-#include <latch>
+#include <mutex>
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
@@ -120,16 +121,30 @@ int EventLoop::CallSync(std::move_only_function<int()> fn)
     // 而 group 的线程已经创建、只是还没跑到第一轮时，调用线程会被误判成 loop 线程。
     if (t_running_loop == this)
         return fn();
-    int rc = 0;
-    std::latch done(1);
+    // 用 mutex + condition_variable 而不是 std::latch：latch 的阻塞慢路径在 libstdc++.so 里走 futex，没有插桩，
+    // 等待线程真的阻塞时（机器忙、回调慢）TSan 看不到回调线程 → 本线程的 happens-before，会对回调里写过、
+    // 返回后又读的一切（rc、Endpoint、选项、Acceptor……）报数据竞争，并因为拉起符号化进程多出两个 fd 而让 LeakCheck abort。
+    // pthread 的 mutex / cond 是 TSan 建模过的。行为与 latch 一致。
+    struct Waiter
+    {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        int rc = 0;
+    } w;
     Post(
         [&]
         {
-            rc = fn();
-            done.count_down();
+            const int r = fn();
+            // 通知放在锁里：waiter 在栈上，等待线程拿到锁之前不会返回销毁它，所以这里 notify 时它还活着。
+            const std::lock_guard lk(w.mu);
+            w.rc = r;
+            w.done = true;
+            w.cv.notify_one();
         });
-    done.wait();
-    return rc;
+    std::unique_lock lk(w.mu);
+    w.cv.wait(lk, [&] { return w.done; });
+    return w.rc;
 }
 
 void EventLoop::Wake()
