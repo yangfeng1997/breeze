@@ -487,7 +487,7 @@ void PlainStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads)
         p.header = headers[i];
         p.header_len = static_cast<std::uint8_t>(header_len[i]);
         p.payload = std::move(payloads[i]);
-        p.offset = left;
+        p.consumed_bytes = left;
         left = 0;
         LoopStats::Bump(loop_.stats().messages_out);
     }
@@ -558,7 +558,7 @@ SendResult PlainStreamConnection::SendImpl(std::span<const std::byte> payload, S
     p.header = header;
     p.header_len = static_cast<std::uint8_t>(header_len);
     p.payload = owned != nullptr ? std::move(*owned) : SharedBuffer::CopyFrom(payload);
-    p.offset = written;
+    p.consumed_bytes = written;
     if (!want_write_)
         SetWriteInterest(true);
     LoopStats::Bump(loop_.stats().messages_out);
@@ -574,8 +574,8 @@ void PlainStreamConnection::HandleWrite()
         std::size_t offered = 0;
         for (auto it = out_.begin(); it != out_.end() && cnt + 2 <= kMaxIov; ++it)
         {
-            cnt += FillIov(it->header.data(), it->header_len, it->payload.bytes(), it->offset, iov + cnt);
-            offered += it->Total() - it->offset;
+            cnt += FillIov(it->header.data(), it->header_len, it->payload.bytes(), it->consumed_bytes, iov + cnt);
+            offered += it->Total() - it->consumed_bytes;
         }
 
         const ssize_t n = SendIov(fd_.get(), iov, cnt);
@@ -586,23 +586,7 @@ void PlainStreamConnection::HandleWrite()
         }
         LoopStats::Bump(loop_.stats().bytes_out, static_cast<std::uint64_t>(n));
 
-        std::size_t left = static_cast<std::size_t>(n);
-        while (left > 0)
-        {
-            Pending& f = out_.front();
-            const std::size_t remain = f.Total() - f.offset;
-            if (left >= remain)
-            {
-                left -= remain;
-                slot_.pending_bytes.fetch_sub(f.payload.size(), std::memory_order_relaxed);
-                out_.pop_front();
-            }
-            else
-            {
-                f.offset += left;
-                left = 0;
-            }
-        }
+        ConsumeFront(static_cast<std::size_t>(n)); // 内核接收了 n 字节
         if (static_cast<std::size_t>(n) < offered)
             return; // 内核缓冲满了，等下一次 EPOLLOUT
     }
@@ -647,7 +631,7 @@ void PlainStreamConnection::WriteRaw(std::span<const std::byte> bytes)
     Pending& p = out_.emplace_back();
     p.header_len = 0; // 没有帧头：Total() 就是 payload.size()，HandleWrite 的 FillIov / 记账都照常
     p.payload = SharedBuffer::CopyFrom(bytes);
-    p.offset = written;
+    p.consumed_bytes = written;
     if (!want_write_)
         SetWriteInterest(true);
 }

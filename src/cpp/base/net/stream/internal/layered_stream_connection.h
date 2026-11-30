@@ -2,9 +2,10 @@
 // 读写路径与 PlainStreamConnection 同构，只是中间多了层：读 = read → layer.Unwrap → 分帧；
 // 写 = 帧头 + payload 切成不超过一个 record 的块 → layer.Wrap → send 层里的待发字节。设计见方案 §3.5。
 //
-// **惰性加密**：复用基类的 out_ / Pending / offset 与 pending_bytes 的语义——pending_bytes 仍是"out_ 里尚未被加密的明文
+// **惰性加密**：复用基类的 out_ / Pending / consumed_bytes 与 pending_bytes 的语义——pending_bytes 仍是"out_ 里尚未被加密的明文
 // payload 字节"。无积压时直写：加密到预算（kWireBudget）为止直接 send；写不完的是密文，留在层里（有界，不计入
-// pending_bytes），**不需要**把 payload 拷成 SharedBuffer；只有"本帧没被加密完"的剩余明文才入 out_（offset = 已加密字节数）。
+// pending_bytes），**不需要**把 payload 拷成 SharedBuffer；只有"本帧没被加密完"的剩余明文才入 out_（consumed_bytes = 已加密字节数）。
+// 队首的推进经基类的 ConsumeFront：这里的“下一级”是 TLS 层，所以推进的是已加密的明文；密文写出（FlushWire）不再扣 pending_bytes。
 // 积压时从 out_ 取若干帧合并进一个 record，再加密。所以广播的 payload 在背压下仍然是共享的，密文缓冲有界。
 //
 // 握手期间（层的握手没完成）连接不会 Wrap：codec 的 SendRaw（WebSocket 客户端的升级请求）先排进 out_，握手完成后再加密。
@@ -56,7 +57,7 @@ private:
     // 层交来的一块明文：与 PlainStreamConnection::HandleRead 里 read 之后的半帧逻辑相同。
     void OnPlainChunk(std::span<std::byte> plain);
     void HandleLayerStatus(LayerStatus st);
-    // 把"帧头 + payload"从 offset 起依次加密进层，直到整帧加密完或层里待发字节达到预算；返回已加密的字节数（含 offset）。
+    // 把"帧头 + payload"从 offset（该帧已加密的字节数）起依次加密进层，直到整帧加密完或层里待发字节达到预算；返回已加密的字节数（含 offset）。
     // header 可以为空（header_len = 0：原始字节）。层出错时关闭连接并返回。
     std::size_t EncryptFrame(const std::byte* header,
                              std::size_t header_len,

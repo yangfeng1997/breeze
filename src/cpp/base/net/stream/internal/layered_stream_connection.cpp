@@ -267,7 +267,7 @@ void LayeredStreamConnection::SendBatchFromTask(std::span<SharedBuffer> payloads
         p.header = headers[i];
         p.header_len = static_cast<std::uint8_t>(header_len[i]);
         p.payload = std::move(payloads[i]);
-        p.offset = consumed;
+        p.consumed_bytes = consumed;
         consumed = 0;
         LoopStats::Bump(loop_.stats().messages_out);
     }
@@ -325,9 +325,9 @@ void LayeredStreamConnection::EncryptQueued()
         // 队首帧的帧头已发完、剩下的 payload 够一个 record：直接从 payload 内存加密，不经暂存
         Pending& front = out_.front();
         std::span<const std::byte> chunk;
-        if (front.offset >= front.header_len && front.Total() - front.offset >= kLayerMaxWrapBytes)
+        if (front.consumed_bytes >= front.header_len && front.Total() - front.consumed_bytes >= kLayerMaxWrapBytes)
         {
-            const std::size_t poff = front.offset - front.header_len;
+            const std::size_t poff = front.consumed_bytes - front.header_len;
             chunk = front.payload.bytes().subspan(poff, kLayerMaxWrapBytes);
         }
         else
@@ -337,7 +337,7 @@ void LayeredStreamConnection::EncryptQueued()
             for (auto it = out_.begin(); it != out_.end() && n < kLayerMaxWrapBytes; ++it)
             {
                 iovec iov[2];
-                const int cnt = FillIov(it->header.data(), it->header_len, it->payload.bytes(), it->offset, iov);
+                const int cnt = FillIov(it->header.data(), it->header_len, it->payload.bytes(), it->consumed_bytes, iov);
                 bool full = false;
                 for (int i = 0; i < cnt; ++i)
                 {
@@ -362,24 +362,7 @@ void LayeredStreamConnection::EncryptQueued()
             return;
         }
 
-        // 推进：整帧加密完的弹出并从 pending_bytes 里减去它的 payload，没完的记偏移
-        std::size_t left = chunk.size();
-        while (left > 0)
-        {
-            Pending& f = out_.front();
-            const std::size_t remain = f.Total() - f.offset;
-            if (left >= remain)
-            {
-                left -= remain;
-                slot_.pending_bytes.fetch_sub(f.payload.size(), std::memory_order_relaxed);
-                out_.pop_front();
-            }
-            else
-            {
-                f.offset += left;
-                left = 0;
-            }
-        }
+        ConsumeFront(chunk.size()); // 层消费了 chunk.size() 字节明文（下一级是 TLS 层，不是内核）
     }
 }
 
@@ -475,7 +458,7 @@ SendResult LayeredStreamConnection::SendImpl(std::span<const std::byte> payload,
     p.header = header;
     p.header_len = static_cast<std::uint8_t>(header_len);
     p.payload = owned != nullptr ? std::move(*owned) : SharedBuffer::CopyFrom(payload);
-    p.offset = consumed;
+    p.consumed_bytes = consumed;
     if (!want_write_)
         SetWriteInterest(true);
     LoopStats::Bump(loop_.stats().messages_out);
@@ -511,7 +494,7 @@ void LayeredStreamConnection::WriteRaw(std::span<const std::byte> bytes)
     Pending& p = out_.emplace_back();
     p.header_len = 0;
     p.payload = SharedBuffer::CopyFrom(bytes);
-    p.offset = consumed;
+    p.consumed_bytes = consumed;
     if (!Has(Flag::LayerHandshaking) && !want_write_)
         SetWriteInterest(true);
 }

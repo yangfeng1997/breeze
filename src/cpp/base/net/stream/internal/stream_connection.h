@@ -109,17 +109,42 @@ protected:
         Disconnected,
     };
 
-    // 待发送的一帧：内联帧头 + 共享的 payload；offset 是已经写出的字节数（帧头 + payload 合计）。
-    // 队列里每一项的 payload.size() 都已计入槽的 pending_bytes，整条写完（或连接回收）时才减。
+    // 待发送的一帧：内联帧头 + 共享的 payload；consumed_bytes 是已经交给“下一级”的字节数（帧头 + payload 合计）：
+    // Plain 的下一级是内核（已写出的），Layered 的下一级是 TLS 层（已加密的明文）。
+    // 队列里每一项的 payload.size() 都已计入槽的 pending_bytes，整条消费完（或连接回收）时才减。
     struct Pending
     {
         std::array<std::byte, kMaxFrameHeaderSize> header{};
         std::uint8_t header_len = 0;
         SharedBuffer payload;
-        std::size_t offset = 0;
+        std::size_t consumed_bytes = 0;
 
         std::size_t Total() const noexcept { return header_len + payload.size(); }
     };
+
+    // 把 n 字节记到队首若干帧上：整帧消费完的弹出，并从 pending_bytes 里扣掉它的 payload；没消费完的推进 consumed_bytes。
+    // 这是出站队列唯一的推进点：Plain 的 HandleWrite、Layered 的 EncryptQueued 共用它，将来完成式后端的完成回调也走它。
+    // n 的含义由调用方按各自的“下一级”定义（Plain：内核接收了多少；Layered：交给 TLS 层加密了多少明文），
+    // 不得超过队列里剩余的总字节数。热路径，强制内联（拆成函数调用会让 HandleWrite 多一次调用与寄存器溢出）。
+    [[gnu::always_inline]] void ConsumeFront(std::size_t n) noexcept
+    {
+        while (n > 0)
+        {
+            Pending& f = out_.front();
+            const std::size_t remain = f.Total() - f.consumed_bytes;
+            if (n >= remain)
+            {
+                n -= remain;
+                slot_.pending_bytes.fetch_sub(f.payload.size(), std::memory_order_relaxed);
+                out_.pop_front();
+            }
+            else
+            {
+                f.consumed_bytes += n;
+                n = 0;
+            }
+        }
+    }
 
     // flags_ 的位。**只放冷路径状态**：热路径要读的放独立字段（现有的几个 bool 也不迁进来，迁了会改明文热函数的函数体）。
     enum class Flag : std::uint16_t
