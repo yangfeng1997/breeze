@@ -27,24 +27,23 @@ int EventLoop::Init(const EventLoopOptions& options)
 {
     if (options.max_connections == 0 || options.max_connections > ConnectionTable::kMaxCapacity)
         return EINVAL;
-    return InitWith(options, CreateEventBackend(options.backend));
+    return InitWith(options, Poller::Create(options.poller));
 }
 
-int EventLoop::InitWithBackendForTest(const EventLoopOptions& options, std::unique_ptr<IEventBackend> backend)
+int EventLoop::InitWithPollerForTest(const EventLoopOptions& options, std::unique_ptr<Poller> poller)
 {
     if (options.max_connections == 0 || options.max_connections > ConnectionTable::kMaxCapacity)
         return EINVAL;
-    return InitWith(options, std::move(backend));
+    return InitWith(options, std::move(poller));
 }
 
-int EventLoop::InitWith(const EventLoopOptions& options, std::unique_ptr<IEventBackend> backend)
+int EventLoop::InitWith(const EventLoopOptions& options, std::unique_ptr<Poller> poller)
 {
-    if (const int e = backend->Init(); e != 0)
+    if (const int e = poller->Init(); e != 0)
         return e;
     options_ = options;
     table_ = std::make_unique<ConnectionTable>(options.max_connections);
-    backend_ = std::move(backend);
-    watcher_ = backend_->watcher();
+    poller_ = std::move(poller);
     return 0;
 }
 
@@ -151,7 +150,7 @@ void EventLoop::Wake()
 {
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if (sleeping_.exchange(false, std::memory_order_seq_cst))
-        backend_->Wake();
+        poller_->Wake();
 }
 
 // ---- 定时器 ----
@@ -429,7 +428,7 @@ void EventLoop::RunOnce(int timeout_ms)
     const std::size_t pending = tasks_.TryDequeueBulk(task_batch_.begin(), kTaskBatch);
     const int wait_ms = pending > 0 ? 0 : NextTimeoutMs(timeout_ms);
 
-    (void)backend_->Wait(wait_ms);
+    (void)poller_->Wait(wait_ms);
     // 无论被什么唤醒，醒来先清标志，再（在分发到唤醒源时）读空唤醒计数。
     sleeping_.store(false, std::memory_order_seq_cst);
 
@@ -438,7 +437,7 @@ void EventLoop::RunOnce(int timeout_ms)
     if (idle_active_ > 0)
         cached_now_ = Now();
 
-    backend_->Dispatch();
+    poller_->Dispatch();
 
     RunTasks(pending);
     RunTimers();

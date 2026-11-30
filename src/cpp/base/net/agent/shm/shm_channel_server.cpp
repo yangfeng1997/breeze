@@ -17,8 +17,8 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
-#include "base/net/io/event_source.h"
-#include "base/net/io/fd_watcher_interface.h"
+#include "base/net/loop/channel.h"
+#include "base/net/loop/poller.h"
 #include "base/net/loop/group_access.h"
 #include "base/net/agent/shm/shm_protocol.h"
 #include "base/net/stream/internal/acceptor.h"
@@ -178,8 +178,8 @@ public:
         , id_(id)
         , sock_(std::move(sock))
     {
-        sock_source_ = EventSource::Of<ShmServerSession, &ShmServerSession::OnEvents>(this);
-        tx_source_ = EventSource::Of<ShmServerSession, &ShmServerSession::OnTxWake>(this);
+        sock_source_ = Channel::Of<ShmServerSession, &ShmServerSession::OnEvents>(this);
+        tx_source_ = Channel::Of<ShmServerSession, &ShmServerSession::OnTxWake>(this);
     }
 
     // ---- ShmServerChannel ----
@@ -299,8 +299,8 @@ private:
     std::uint64_t agent_epoch_ = 0;
     std::uint64_t memory_bytes_ = 0;
     // 两个事件源都内嵌在会话里，会话在任务阶段才被拆除（Teardown），所以同一批事件里另一个源的残留事件不会指向已释放对象。
-    EventSource sock_source_; // 控制 socket：握手、Open 期读控制消息、Detached 后摘掉
-    EventSource tx_source_;   // Tx 环 eventfd
+    Channel sock_source_; // 控制 socket：握手、Open 期读控制消息、Detached 后摘掉
+    Channel tx_source_;   // Tx 环 eventfd
 };
 
 // ---- Impl ----
@@ -436,7 +436,7 @@ void ShmChannelServer::Impl::OnRetentionTimer(std::uint64_t id)
 int ShmServerSession::Start(PeerCredentials peer)
 {
     peer_ = peer;
-    if (const int e = impl_.loop->watcher()->Watch(sock_.get(), POLLIN | POLLRDHUP, sock_source_); e != 0)
+    if (const int e = impl_.loop->Watch(sock_.get(), POLLIN | POLLRDHUP, sock_source_); e != 0)
         return e;
     sock_registered_ = true;
     ++impl_.pending;
@@ -478,12 +478,12 @@ bool ShmServerSession::Detach(ShmCloseReason reason)
     }
     if (sock_registered_)
     {
-        impl_.loop->watcher()->Unwatch(sock_.get(), sock_source_);
+        impl_.loop->Unwatch(sock_.get(), sock_source_);
         sock_registered_ = false;
     }
     if (tx_registered_)
     {
-        impl_.loop->watcher()->Unwatch(chan_->tx_eventfd(), tx_source_);
+        impl_.loop->Unwatch(chan_->tx_eventfd(), tx_source_);
         tx_registered_ = false;
     }
     if (opened_)
@@ -529,7 +529,7 @@ void ShmServerSession::DropSocket()
 {
     if (sock_registered_)
     {
-        impl_.loop->watcher()->Unwatch(sock_.get(), sock_source_);
+        impl_.loop->Unwatch(sock_.get(), sock_source_);
         sock_registered_ = false;
     }
     sock_.reset(); // Del 在先：fd 不再在 epoll 里，当场关闭是安全的（对象本身仍然活着）
@@ -544,7 +544,7 @@ UniqueFd ShmServerSession::ReleaseSocket()
     }
     if (sock_registered_)
     {
-        impl_.loop->watcher()->Unwatch(sock_.get(), sock_source_);
+        impl_.loop->Unwatch(sock_.get(), sock_source_);
         sock_registered_ = false;
     }
     return std::move(sock_);
@@ -604,7 +604,7 @@ bool ShmServerSession::CapacityMatches(const shm::wire::Hello& h) const noexcept
 int ShmServerSession::Resume(UniqueFd sock, const PeerCredentials& peer, bool bump_app_epoch, bool send_fds)
 {
     // 先做所有可能失败的事，成功了再改状态：失败时通道仍在保留中，保留计时器照走。
-    if (const int e = impl_.loop->watcher()->Watch(sock.get(), POLLIN | POLLRDHUP, sock_source_); e != 0)
+    if (const int e = impl_.loop->Watch(sock.get(), POLLIN | POLLRDHUP, sock_source_); e != 0)
         return e;
     // epoch 要在发 Reply 之前加：客户端一收到回复就会拿共享内存头里的值对账（Superseded）。
     // 之后发送失败也不回退：计数单调，跳过一个值无害，下一次恢复再加。
@@ -615,7 +615,7 @@ int ShmServerSession::Resume(UniqueFd sock, const PeerCredentials& peer, bool bu
             sock.get(), std::as_bytes(std::span(&reply, 1)), send_fds ? std::span<const int>(fds) : std::span<const int>());
         e != 0)
     {
-        impl_.loop->watcher()->Unwatch(sock.get(), sock_source_);
+        impl_.loop->Unwatch(sock.get(), sock_source_);
         LOG_DEBUG("shm: 恢复时发送 Accept 失败 busid={} errno={}", busid_, e);
         return e;
     }
@@ -1025,7 +1025,7 @@ void ShmServerSession::HandleAttach(const shm::wire::Hello& hello, bool may_down
     }
 
     // 先登记 Tx 的 eventfd 再发 Accept：对端拿到 fd 之前谁也不会敲它，登记失败还能干净地拒绝。
-    if (const int e = impl_.loop->watcher()->Watch(chan_->tx_eventfd(), POLLIN, tx_source_); e != 0)
+    if (const int e = impl_.loop->Watch(chan_->tx_eventfd(), POLLIN, tx_source_); e != 0)
     {
         chan_.reset();
         FailOrDowngrade(e, hello, may_downgrade);
@@ -1134,7 +1134,7 @@ void ShmServerSession::HandleReattach(const shm::wire::Hello& hello)
         Reject(EINVAL);
         return;
     }
-    if (const int e = impl_.loop->watcher()->Watch(chan_->tx_eventfd(), POLLIN, tx_source_); e != 0)
+    if (const int e = impl_.loop->Watch(chan_->tx_eventfd(), POLLIN, tx_source_); e != 0)
     {
         chan_.reset();
         Reject(e);

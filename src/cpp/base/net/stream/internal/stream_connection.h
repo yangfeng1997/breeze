@@ -35,7 +35,7 @@
 #include "base/net/connection/connection_options.h"
 #include "base/net/connection/send_result.h"
 #include "base/net/endpoint/peer_info.h"
-#include "base/net/io/stream_driver.h"
+#include "base/net/stream/internal/stream_driver.h"
 #include "base/net/loop/connection_table.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/stream/internal/handshake_observer_interface.h"
@@ -228,7 +228,7 @@ protected:
     // 10 万连接时每连接多碰一条缓存行就是可测量的代价（docs/网络库设计.md §9.1 / §9.3）。改动时用 sizeof 与 offsetof
     // 核对。新增状态一律放冷区（末尾），子类也不得在热区加字段。
     // driver_（fd、事件源、是否登记、是否关注可写）紧跟 vptr：分发每个事件都先读它的事件源，放在第一条缓存行里不多碰一条线。
-    // 它占 24 字节，原来的 event_source_(16) + fd_(4，补齐 8) + 两个标志正好是这个数，其后的热字段偏移与拆出之前完全一致：
+    // 它占 24 字节，原来的 channel_(16) + fd_(4，补齐 8) + 两个标志正好是这个数，其后的热字段偏移与拆出之前完全一致：
     // 热区仍然是 [0, 128)，input_buffer_ 偏移 88（见 stream_connection.cpp 的 static_assert）。由叶子类的构造函数绑定到自己的 OnEvents。
     StreamDriver driver_;
     EventLoop& loop_;

@@ -1,4 +1,4 @@
-// 一个线程上的全部 IO：平台等待（经 IEventBackend）、跨线程投递、定时器、连接的延后回收。设计见 docs/网络库设计.md §4.5 / §4.8。
+// 一个线程上的全部 IO：平台等待（经 Poller）、跨线程投递、定时器、连接的延后回收。设计见 docs/网络库设计.md §4.5 / §4.8。
 //
 // 不是公开类型（业务代码不该直接用）：Run / RunOnce 不创建线程，线程由使用方（将来是 EventLoopGroup）创建并持有，
 // 所以 loop 可以独立存在，测试直接在当前线程 RunOnce。
@@ -24,7 +24,7 @@
 #include "base/net/connection/connection_options.h"
 #include "base/net/connection/send_batch.h"
 #include "base/net/endpoint/peer_info.h"
-#include "base/net/io/event_backend_factory.h"
+#include "base/net/loop/poller.h"
 #include "base/net/loop/connection_table.h"
 #include "base/net/loop/loop_stats.h"
 #include "base/net/socket/unique_fd.h"
@@ -35,7 +35,7 @@ namespace breeze
 
 class IConnection;
 class IConnectionHandler;
-class IFdWatcher;
+class Poller;
 class IFrameCodec;
 
 struct EventLoopOptions
@@ -48,8 +48,8 @@ struct EventLoopOptions
     std::uint32_t index = 0;
     // 连接表容量（连接数上限）。表按它预分配，每槽 64 字节。
     std::uint32_t max_connections = 4096;
-    // 平台等待后端。内部装配项，不是业务配置：默认取 DefaultBackendKind()（生产恒为 epoll）。
-    BackendKind backend = BackendKind::Default;
+    // 平台等待实现。内部装配项，不是业务配置：默认取 Poller::DefaultKind()（生产恒为 epoll）。
+    Poller::Kind poller = Poller::Kind::Default;
 };
 
 class EventLoop
@@ -79,9 +79,9 @@ public:
 
     // 构造函数不做系统调用，fd 在这里创建。返回 errno，失败时已回滚。
     [[nodiscard]] int Init(const EventLoopOptions& options = {});
-    // 仅测试用：注入一个已经创建好的后端（比如没有 fd 的 FakeBackend），验证 EventLoop 本身不依赖 epoll。
-    // options.backend 被忽略。
-    [[nodiscard]] int InitWithBackendForTest(const EventLoopOptions& options, std::unique_ptr<IEventBackend> backend);
+    // 仅测试用：注入一个已经创建好的 Poller（比如没有 fd 的 FakePoller），验证 EventLoop 本身不依赖 epoll。
+    // options.poller 被忽略。
+    [[nodiscard]] int InitWithPollerForTest(const EventLoopOptions& options, std::unique_ptr<Poller> poller);
 
     // ---- 任意线程 ----
 
@@ -114,9 +114,21 @@ public:
     bool InLoopThread() const noexcept;
     void AssertInLoopThread() const;
 
-    // fd 注册（就绪式后端）：驱动经它 Watch / Modify / Unwatch，规则见 io/fd_watcher_interface.h。
-    // 完成式后端没有它，返回空；Init 成功之前也是空。
-    IFdWatcher* watcher() noexcept { return watcher_; }
+    // fd 登记：Acceptor / Connector / 各连接经这三个函数登记自己的 Channel，规则见 poller.h。
+    // 线程断言还没加：loop 停止之后由持有线程析构 Acceptor 是合法的（echo_test 就这样），而 loop_tid_ 还记着已退出的线程，
+    // 要等 loop 有“已停止”状态之后再加（docs/网络库设计.md §13.11）。
+    [[nodiscard]] int Watch(int fd, std::uint32_t events, Channel& ch)
+    {
+        return poller_->Watch(fd, events, ch);
+    }
+    void Modify(int fd, std::uint32_t events, Channel& ch)
+    {
+        poller_->Modify(fd, events, ch);
+    }
+    void Unwatch(int fd, Channel& ch)
+    {
+        poller_->Unwatch(fd, ch);
+    }
 
     // 定时器：一次性，到期在 loop 线程执行。Cancel 对已触发或不存在的 id 是空操作。
     TimerId RunAt(Clock::time_point when, std::move_only_function<void()> fn);
@@ -192,7 +204,7 @@ private:
     static bool TimerLater(const Timer& a, const Timer& b) { return a.when > b.when; }
 
     Clock::time_point Now() const { return now_ ? now_() : Clock::now(); }
-    [[nodiscard]] int InitWith(const EventLoopOptions& options, std::unique_ptr<IEventBackend> backend);
+    [[nodiscard]] int InitWith(const EventLoopOptions& options, std::unique_ptr<Poller> poller);
     void BindLoopThread();
     void Wake();
     int NextTimeoutMs(int timeout_ms);
@@ -222,9 +234,8 @@ private:
 
     NowFn now_;
     EventLoopOptions options_;
-    // 后端声明在连接表之前：析构时先销毁连接表（连接对象销毁时 fd 随之关闭），后端最后销毁。
-    std::unique_ptr<IEventBackend> backend_;
-    IFdWatcher* watcher_ = nullptr; // backend_->watcher() 的缓存：写兴趣切换等路径少一次虚调用
+    // Poller 声明在连接表之前：析构时先销毁连接表（连接对象销毁时 fd 随之关闭），Poller 最后销毁。
+    std::unique_ptr<Poller> poller_;
     std::unique_ptr<ConnectionTable> table_;
 
     // 唤醒协议（Dekker 式握手，两侧都用 seq_cst，见 docs/网络库设计.md §4.5）：

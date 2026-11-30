@@ -25,7 +25,7 @@
 #include "base/net/connection/connection_interface.h"
 #include "base/net/connection/connection_options.h"
 #include "base/net/endpoint/peer_info.h"
-#include "base/net/io/event_source.h"
+#include "base/net/loop/channel.h"
 #include "base/net/loop/connection_table.h"
 #include "base/shm/shm_channel.h"
 #include "base/shm/shm_ring.h"
@@ -109,7 +109,7 @@ private:
     void CloseWith(CloseReason reason, int sys_errno);
 
     EventLoop& loop_;
-    EventSource event_source_; // Rx 环 eventfd 的事件源；PauseRead 时 Unwatch，ResumeRead 时重新 Watch
+    Channel channel_; // Rx 环 eventfd 的事件源；PauseRead 时 Unwatch，ResumeRead 时重新 Watch
     IConnectionHandler& handler_;
     ConnectionTable::Slot& slot_;
     const std::uint32_t slot_index_;

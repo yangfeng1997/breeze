@@ -1,4 +1,4 @@
-#include "base/net/io/poll/poll_backend.h"
+#include "base/net/loop/poller/poll_poller.h"
 
 #include <fcntl.h>
 #include <sys/eventfd.h>
@@ -13,14 +13,14 @@
 namespace breeze
 {
 
-int PollBackend::Init()
+int PollPoller::Init()
 {
     UniqueFd wake(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
     if (!wake.valid())
         return errno;
     wakefd_ = std::move(wake);
-    wake_source_ = EventSource::Of<PollBackend, &PollBackend::OnWakeEvent>(this);
-    if (const int e = Watch(wakefd_.get(), POLLIN, wake_source_); e != 0)
+    wake_channel_ = Channel::Of<PollPoller, &PollPoller::OnWakeEvent>(this);
+    if (const int e = Watch(wakefd_.get(), POLLIN, wake_channel_); e != 0)
     {
         wakefd_.reset();
         return e;
@@ -28,7 +28,7 @@ int PollBackend::Init()
     return 0;
 }
 
-int PollBackend::Wait(int timeout_ms)
+int PollPoller::Wait(int timeout_ms)
 {
     ready_.clear();
     const int n = ::poll(pfds_.data(), static_cast<nfds_t>(pfds_.size()), timeout_ms);
@@ -50,39 +50,39 @@ int PollBackend::Wait(int timeout_ms)
             RemoveAt(i); // 最后一个条目换到了 i，下一轮循环还要检查它
             continue;
         }
-        ready_.push_back(ReadyEvent{sources_[i], static_cast<std::uint32_t>(p.revents)});
+        ready_.push_back(Poller::ReadyEvent{sources_[i], static_cast<std::uint32_t>(p.revents)});
         ++i;
     }
     return static_cast<int>(ready_.size());
 }
 
-void PollBackend::Dispatch()
+void PollPoller::Dispatch()
 {
     // 遍历的是 Wait 时收集的 ready_，回调里的 Watch / Unwatch 只改 pfds_ / sources_，不影响它。
     // armed 在每个事件分发前检查：同一批里先到的回调可能已经 Unwatch 了它；回调返回后不再访问 src。
     for (std::size_t i = 0; i < ready_.size(); ++i)
     {
-        EventSource* src = ready_[i].source;
+        Channel* src = ready_[i].channel;
         if (src->armed())
             src->Invoke(ready_[i].events);
     }
     ready_.clear();
 }
 
-void PollBackend::Wake() noexcept
+void PollPoller::Wake() noexcept
 {
     const std::uint64_t one = 1;
     if (::write(wakefd_.get(), &one, sizeof(one)) != static_cast<ssize_t>(sizeof(one)) && errno != EAGAIN)
         LOG_FATAL("eventfd 写失败 errno={}", errno);
 }
 
-void PollBackend::OnWakeEvent(std::uint32_t) noexcept
+void PollPoller::OnWakeEvent(std::uint32_t) noexcept
 {
     std::uint64_t v;
     (void)!::read(wakefd_.get(), &v, sizeof(v));
 }
 
-int PollBackend::Watch(int fd, std::uint32_t events, EventSource& src)
+int PollPoller::Watch(int fd, std::uint32_t events, Channel& src)
 {
     if (fd < 0 || ::fcntl(fd, F_GETFD) < 0)
         return EBADF; // 与 epoll_ctl(ADD) 一致
@@ -98,7 +98,7 @@ int PollBackend::Watch(int fd, std::uint32_t events, EventSource& src)
     return 0;
 }
 
-void PollBackend::Modify(int fd, std::uint32_t events, EventSource& src)
+void PollPoller::Modify(int fd, std::uint32_t events, Channel& src)
 {
     const auto it = index_.find(fd);
     if (it == index_.end())
@@ -107,7 +107,7 @@ void PollBackend::Modify(int fd, std::uint32_t events, EventSource& src)
     sources_[it->second] = &src;
 }
 
-void PollBackend::Unwatch(int fd, EventSource& src)
+void PollPoller::Unwatch(int fd, Channel& src)
 {
     src.Disarm(); // 先失效：之后本轮同一批里残留的该源事件被 Dispatch 丢弃
     const auto it = index_.find(fd);
@@ -116,7 +116,7 @@ void PollBackend::Unwatch(int fd, EventSource& src)
     RemoveAt(it->second);
 }
 
-void PollBackend::RemoveAt(std::size_t index)
+void PollPoller::RemoveAt(std::size_t index)
 {
     index_.erase(pfds_[index].fd);
     const std::size_t last = pfds_.size() - 1;
@@ -130,6 +130,6 @@ void PollBackend::RemoveAt(std::size_t index)
     sources_.pop_back();
 }
 
-void PollBackend::InjectBatchForTest(const ReadyEvent* batch, std::size_t n) { ready_.assign(batch, batch + n); }
+void PollPoller::InjectBatchForTest(const Poller::ReadyEvent* batch, std::size_t n) { ready_.assign(batch, batch + n); }
 
 } // namespace breeze

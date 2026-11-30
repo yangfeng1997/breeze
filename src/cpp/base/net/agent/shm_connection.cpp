@@ -4,7 +4,7 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
-#include "base/net/io/fd_watcher_interface.h"
+#include "base/net/loop/poller.h"
 #include "base/net/loop/event_loop.h"
 
 namespace breeze::agent
@@ -50,7 +50,7 @@ ShmConnection::ShmConnection(EventLoop& loop,
                              std::uint32_t slot_index,
                              ConnectionHandle handle)
     : loop_(loop)
-    , event_source_(EventSource::Of<ShmConnection, &ShmConnection::OnEvents>(this))
+    , channel_(Channel::Of<ShmConnection, &ShmConnection::OnEvents>(this))
     , handler_(handler)
     , slot_(slot)
     , slot_index_(slot_index)
@@ -70,7 +70,7 @@ ShmConnection::~ShmConnection() = default;
 bool ShmConnection::Establish()
 {
     loop_.AssertInLoopThread();
-    if (tx_.corrupt() || rx_.corrupt() || loop_.watcher()->Watch(rx_.eventfd(), POLLIN, event_source_) != 0)
+    if (tx_.corrupt() || rx_.corrupt() || loop_.Watch(rx_.eventfd(), POLLIN, channel_) != 0)
     {
         LOG_WARN("shm connection: 建立失败（环的游标不合法或 epoll 登记失败），只关闭这一条");
         state_ = State::Disconnected;
@@ -242,7 +242,7 @@ void ShmConnection::PauseRead()
     paused_ = true;
     if (registered_)
     {
-        loop_.watcher()->Unwatch(rx_.eventfd(), event_source_); // 不摘的话 eventfd 一直可读（水平触发），空转
+        loop_.Unwatch(rx_.eventfd(), channel_); // 不摘的话 eventfd 一直可读（水平触发），空转
         registered_ = false;
     }
 }
@@ -255,7 +255,7 @@ void ShmConnection::ResumeRead()
     paused_ = false;
     if (state_ == State::Disconnected)
         return;
-    if (loop_.watcher()->Watch(rx_.eventfd(), POLLIN, event_source_) != 0)
+    if (loop_.Watch(rx_.eventfd(), POLLIN, channel_) != 0)
     {
         CloseWith(CloseReason::IoError, errno);
         return;
@@ -276,7 +276,7 @@ void ShmConnection::CloseWith(CloseReason reason, int sys_errno)
     paused_ = false;
     if (registered_)
     {
-        loop_.watcher()->Unwatch(rx_.eventfd(), event_source_);
+        loop_.Unwatch(rx_.eventfd(), channel_);
         registered_ = false;
     }
     loop_.QueueClose(slot_index_); // 回收（回调 OnClosed、销毁）在本轮分发之后

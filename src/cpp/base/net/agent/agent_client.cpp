@@ -17,8 +17,8 @@
 #include "base/logger/logger_macros.h"
 #include "base/net/agent/shm_connection.h"
 #include "base/net/codec/length_prefix_codec.h"
-#include "base/net/io/event_source.h"
-#include "base/net/io/fd_watcher_interface.h"
+#include "base/net/loop/channel.h"
+#include "base/net/loop/poller.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/group_access.h"
 #include "base/net/socket/unique_fd.h"
@@ -93,7 +93,7 @@ public:
                std::chrono::milliseconds timeout,
                Done done)
         : loop_(loop)
-        , event_source_(EventSource::Of<Handshaker, &Handshaker::OnEvents>(this))
+        , channel_(Channel::Of<Handshaker, &Handshaker::OnEvents>(this))
         , ep_(ep)
         , hello_(hello)
         , send_fds_(std::move(send_fds))
@@ -114,7 +114,7 @@ public:
         if (c != 0 && c != EINPROGRESS)
             return c;
         state_ = c == 0 ? State::Sending : State::Connecting;
-        if (const int e = loop_.watcher()->Watch(sock_.get(), POLLIN | POLLOUT | POLLRDHUP, event_source_); e != 0)
+        if (const int e = loop_.Watch(sock_.get(), POLLIN | POLLOUT | POLLRDHUP, channel_); e != 0)
             return e;
         registered_ = true;
         timer_ = loop_.RunAfter(timeout_, [this] { Fail(ETIMEDOUT); });
@@ -131,7 +131,7 @@ public:
         }
         if (registered_)
         {
-            loop_.watcher()->Unwatch(sock_.get(), event_source_);
+            loop_.Unwatch(sock_.get(), channel_);
             registered_ = false;
         }
         sock_.reset();
@@ -184,7 +184,7 @@ private:
             return;
         }
         state_ = State::Receiving;
-        loop_.watcher()->Modify(sock_.get(), POLLIN | POLLRDHUP, event_source_); // 不再关心可写
+        loop_.Modify(sock_.get(), POLLIN | POLLRDHUP, channel_); // 不再关心可写
     }
 
     void TryRecv()
@@ -269,13 +269,13 @@ private:
         }
         if (registered_)
         {
-            loop_.watcher()->Unwatch(sock_.get(), event_source_);
+            loop_.Unwatch(sock_.get(), channel_);
             registered_ = false;
         }
     }
 
     EventLoop& loop_;
-    EventSource event_source_;
+    Channel channel_;
     Endpoint ep_;
     wire::Hello hello_;
     std::vector<int> send_fds_;
@@ -298,7 +298,7 @@ class LinkWatcher final
 public:
     LinkWatcher(EventLoop& loop, UniqueFd sock, std::function<void()> on_gone)
         : loop_(loop)
-        , event_source_(EventSource::Of<LinkWatcher, &LinkWatcher::OnEvents>(this))
+        , channel_(Channel::Of<LinkWatcher, &LinkWatcher::OnEvents>(this))
         , sock_(std::move(sock))
         , on_gone_(std::move(on_gone))
     {
@@ -307,7 +307,7 @@ public:
 
     int Start()
     {
-        if (const int e = loop_.watcher()->Watch(sock_.get(), POLLIN | POLLRDHUP, event_source_); e != 0)
+        if (const int e = loop_.Watch(sock_.get(), POLLIN | POLLRDHUP, channel_); e != 0)
             return e;
         registered_ = true;
         return 0;
@@ -316,7 +316,7 @@ public:
     {
         if (registered_)
         {
-            loop_.watcher()->Unwatch(sock_.get(), event_source_);
+            loop_.Unwatch(sock_.get(), channel_);
             registered_ = false;
         }
         sock_.reset();
@@ -371,7 +371,7 @@ private:
     }
 
     EventLoop& loop_;
-    EventSource event_source_;
+    Channel channel_;
     UniqueFd sock_;
     std::function<void()> on_gone_;
     bool registered_ = false;

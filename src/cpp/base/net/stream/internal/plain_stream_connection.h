@@ -31,7 +31,7 @@ private:
                           std::uint32_t slot_index,
                           ConnectionHandle handle);
 
-    // fd 事件入口：非虚，由构造函数绑定进 event_source_（final 类，thunk 里直接调用，比原来的虚调用少一次间接）。
+    // fd 事件入口：非虚，由构造函数绑定进 channel_（final 类，thunk 里直接调用，比原来的虚调用少一次间接）。
     void OnEvents(std::uint32_t events);
     void SendFromTask(SharedBuffer payload) override;
     void SendBatchFromTask(std::span<SharedBuffer> payloads) override;

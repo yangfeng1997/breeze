@@ -28,7 +28,6 @@
 #include <cstdint>
 #include <mutex>
 #include <thread>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>

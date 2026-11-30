@@ -11,7 +11,7 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
-#include "base/net/io/fd_watcher_interface.h"
+#include "base/net/loop/poller.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/stream/internal/identity_layer.h"
 #include "base/net/stream/internal/layered_stream_connection.h"
@@ -190,7 +190,7 @@ StreamConnection::~StreamConnection() = default;
 bool StreamConnection::Establish()
 {
     loop_.AssertInLoopThread();
-    if (const int err = driver_.Attach(*loop_.watcher()); err != 0)
+    if (const int err = driver_.Attach(loop_); err != 0)
     {
         LOG_WARN("epoll_ctl(ADD) 失败 fd={} errno={}，只关闭这条新连接", driver_.fd(), err);
         state_ = State::Disconnected;
@@ -591,9 +591,9 @@ void PlainStreamConnection::WriteRaw(std::span<const std::byte> bytes)
 }
 
 // 关注事件的合成规则（读由 PauseRead 决定、写由队列是否非空决定）在 StreamDriver::ApplyInterest 里。
-void StreamConnection::SetWriteInterest(bool want) { driver_.SetWriteInterest(*loop_.watcher(), want, paused_); }
+void StreamConnection::SetWriteInterest(bool want) { driver_.SetWriteInterest(loop_, want, paused_); }
 
-void StreamConnection::ApplyInterest() { driver_.ApplyInterest(*loop_.watcher(), paused_); }
+void StreamConnection::ApplyInterest() { driver_.ApplyInterest(loop_, paused_); }
 
 void StreamConnection::ShutdownWrite()
 {
@@ -715,7 +715,7 @@ void StreamConnection::CloseWith(CloseReason reason, int sys_errno)
         loop_.UnregisterIdle(slot_index_);
         idle_registered_ = false;
     }
-    driver_.Detach(*loop_.watcher());
+    driver_.Detach(loop_);
     // fd 此刻仍然开着：回调栈里的代码可能还在用本对象，关 fd 与销毁都留到回收时。
     loop_.QueueClose(slot_index_);
 }

@@ -44,7 +44,7 @@ private:
                             std::unique_ptr<IStreamLayer> layer,
                             bool encodes_payload);
 
-    // fd 事件入口：非虚，由构造函数绑定进 event_source_。
+    // fd 事件入口：非虚，由构造函数绑定进 channel_。
     void OnEvents(std::uint32_t events);
     void SendFromTask(SharedBuffer payload) override;
     void SendBatchFromTask(std::span<SharedBuffer> payloads) override;

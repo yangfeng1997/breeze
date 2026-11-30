@@ -5,7 +5,7 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
-#include "base/net/io/fd_watcher_interface.h"
+#include "base/net/loop/poller.h"
 #include "base/net/stream/internal/stream_connection.h"
 #include "base/net/stream/internal/stream_socket.h"
 #include "base/net/stream/internal/stream_socket_config.h"
@@ -54,7 +54,7 @@ Connector::Connector(EventLoop& loop,
                      const IFrameCodecFactory& factory,
                      std::atomic<std::uint64_t>& handle)
     : loop_(loop)
-    , event_source_(EventSource::Of<Connector, &Connector::OnEvents>(this))
+    , channel_(Channel::Of<Connector, &Connector::OnEvents>(this))
     , endpoint_(std::move(endpoint))
     , conn_options_(options.connection)
     , tcp_options_(options.tcp)
@@ -100,7 +100,7 @@ void Connector::CancelAttempt()
     }
     if (fd_.valid())
     {
-        loop_.watcher()->Unwatch(fd_.get(), event_source_);
+        loop_.Unwatch(fd_.get(), channel_);
         fd_.reset();
     }
 }
@@ -158,7 +158,7 @@ void Connector::Attempt()
         }
         if (err == EINPROGRESS)
         {
-            err = loop_.watcher()->Watch(fd.get(), POLLOUT, event_source_); // ERR / HUP 内核总会报
+            err = loop_.Watch(fd.get(), POLLOUT, channel_); // ERR / HUP 内核总会报
             if (err == 0)
             {
                 fd_ = std::move(fd);
@@ -181,7 +181,7 @@ void Connector::OnEvents(std::uint32_t)
         return; // Stop 之后同一批事件里残留的就绪通知
     loop_.Cancel(connect_timer_);
     connect_timer_ = 0;
-    loop_.watcher()->Unwatch(fd_.get(), event_source_);
+    loop_.Unwatch(fd_.get(), channel_);
     UniqueFd fd = std::move(fd_);
     // 非阻塞 connect 以 EPOLLOUT 就绪，成败要读 SO_ERROR 判定。
     if (const int err = sock::GetSocketError(fd.get()); err != 0)
@@ -196,7 +196,7 @@ void Connector::OnConnectTimeout()
 {
     if (phase_ != Phase::Connecting)
         return;
-    loop_.watcher()->Unwatch(fd_.get(), event_source_);
+    loop_.Unwatch(fd_.get(), channel_);
     fd_.reset();
     Failed(ETIMEDOUT);
 }

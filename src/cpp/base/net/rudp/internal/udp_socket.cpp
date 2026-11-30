@@ -7,7 +7,7 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
-#include "base/net/io/fd_watcher_interface.h"
+#include "base/net/loop/poller.h"
 #include "base/net/socket/socket_address.h"
 
 namespace breeze
@@ -115,7 +115,7 @@ int UdpSocket::Open(EventLoop& loop,
     }
 
     std::unique_ptr<UdpSocket> s(new UdpSocket(loop, std::move(fd), std::move(local), handler));
-    if (const int e = loop.watcher()->Watch(s->fd_.get(), POLLIN, s->event_source_); e != 0)
+    if (const int e = loop.Watch(s->fd_.get(), POLLIN, s->channel_); e != 0)
         return e;
     s->registered_ = true;
     out = std::move(s);
@@ -128,7 +128,7 @@ void UdpSocket::Close()
         return;
     if (registered_)
     {
-        loop_.watcher()->Unwatch(fd_.get(), event_source_);
+        loop_.Unwatch(fd_.get(), channel_);
         registered_ = false;
     }
     fd_.reset();

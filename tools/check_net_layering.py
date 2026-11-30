@@ -6,10 +6,10 @@
   python3 -I tools/check_net_layering.py --selftest         用内置的正反样例验证规则本身没有悄悄失效
 
 规则（扫描前先剥掉注释与字符串字面量——注释里写 “epoll” 的文件有几十个，不能按子串匹配）：
-  1. epoll：`<sys/epoll.h>`、`EPOLL*`、`epoll_ctl / epoll_wait / epoll_create1 / epoll_event …` 只许出现在 base/net/io/epoll/。
-  2. poll：`poll() / ppoll() / struct pollfd` 只许出现在 base/net/io/poll/。`POLLIN` 等位宏是事件位的中立词汇，到处可用。
-  3. 具体后端头：`io/epoll/*.h`、`io/poll/*.h` 只准被后端自己、io/event_backend_factory.cpp 引用；
-     别的代码只认 IEventBackend / IFdWatcher，不认识具体后端。
+  1. epoll：`<sys/epoll.h>`、`EPOLL*`、`epoll_ctl / epoll_wait / epoll_create1 / epoll_event …` 只许出现在 base/net/loop/poller/epoll_poller.*。
+  2. poll：`poll() / ppoll() / struct pollfd` 只许出现在 base/net/loop/poller/poll_poller.*。`POLLIN` 等位宏是事件位的中立词汇，到处可用。
+  3. 具体 Poller 头：`loop/poller/epoll_poller.h`、`poll_poller.h` 只准被它们自己、loop/poller.cpp 引用；
+     别的代码只认 Poller，不认识具体实现。
   4. 协议核心与 loop 不直接收发：stream_connection.* / plain_stream_connection.h / layered_stream_connection.* / event_loop.*
      里不许出现 ::read / ::readv / ::recv / ::send / ::sendmsg / ::shutdown / ::accept(4) / ::connect / ::write 这类直接调用，
      收发经 StreamDriver。平台 socket 辅助代码（socket/、stream/internal/stream_socket.*、fd_passing 等）与测试不受限。
@@ -25,13 +25,13 @@ from pathlib import Path
 NET_ROOTS = ("base/net/", "framework/net/")
 SCAN_SUFFIXES = (".h", ".cpp")
 
-EPOLL_ALLOWED = ("base/net/io/epoll/",)
-POLL_ALLOWED = ("base/net/io/poll/",)
-# 具体后端头允许被谁引用（前缀或完整路径）。
-BACKEND_HEADER_ALLOWED = (
-    "base/net/io/epoll/",
-    "base/net/io/poll/",
-    "base/net/io/event_backend_factory.cpp",
+EPOLL_ALLOWED = ("base/net/loop/poller/epoll_poller.",)
+POLL_ALLOWED = ("base/net/loop/poller/poll_poller.",)
+# 具体 Poller 头允许被谁引用（前缀或完整路径）。
+POLLER_HEADER_ALLOWED = (
+    "base/net/loop/poller/epoll_poller.",
+    "base/net/loop/poller/poll_poller.",
+    "base/net/loop/poller.cpp",
 )
 # 协议核心与 loop：不直接收发。
 CORE_FILES = (
@@ -53,7 +53,7 @@ EXCEPTIONS: dict[tuple[str, str], str] = {
 
 EPOLL_RE = re.compile(r"\b(EPOLL[A-Z_0-9]*|epoll_(?:ctl|wait|pwait2?|create1?|event|data)\b|sys/epoll\.h)")
 POLL_CALL_RE = re.compile(r"(?<![\w.>])(?:::)?(?:poll|ppoll)\s*\(|\bpollfd\b")
-BACKEND_INCLUDE_RE = re.compile(r'#\s*include\s*["<]base/net/io/(?:epoll|poll)/[^">]+[">]')
+POLLER_INCLUDE_RE = re.compile(r'#\s*include\s*["<]base/net/loop/poller/(?:epoll|poll)_poller\.h[">]')
 RAW_IO_RE = re.compile(
     r"(?<![\w>.])::(?:read|readv|recv|recvfrom|recvmsg|send|sendto|sendmsg|shutdown|accept4?|connect|write|writev)\s*\("
 )
@@ -67,7 +67,7 @@ def strip_comments_and_strings(text: str) -> str:
     def blank(m: re.Match) -> str:
         return re.sub(r"[^\n]", " ", m.group(0))
 
-    # #include "base/net/io/epoll/x.h" 的引号路径要保留给规则 3：先把它们摘出来不被当成字符串剥掉
+    # #include "base/net/loop/poller/epoll_poller.h" 的引号路径要保留给规则 3：先把它们摘出来不被当成字符串剥掉
     keep = {}
 
     def protect(m: re.Match) -> str:
@@ -110,11 +110,11 @@ def check_text(rel: str, text: str) -> list[str]:
                 problems.append(f"{rel}:{lineno}: [{rule}] {why}：{m.group(0).strip()}")
 
     if not starts_with_any(rel, EPOLL_ALLOWED):
-        report("epoll", EPOLL_RE, "epoll 的头 / 位 / 系统调用只许出现在 base/net/io/epoll/")
+        report("epoll", EPOLL_RE, "epoll 的头 / 位 / 系统调用只许出现在 base/net/loop/poller/epoll_poller.*")
     if not starts_with_any(rel, POLL_ALLOWED):
-        report("poll", POLL_CALL_RE, "poll() / ppoll() / pollfd 只许出现在 base/net/io/poll/")
-    if not starts_with_any(rel, BACKEND_HEADER_ALLOWED):
-        report("backend-include", BACKEND_INCLUDE_RE, "具体后端头只准被后端自己与 event_backend_factory.cpp 引用")
+        report("poll", POLL_CALL_RE, "poll() / ppoll() / pollfd 只许出现在 base/net/loop/poller/poll_poller.*")
+    if not starts_with_any(rel, POLLER_HEADER_ALLOWED):
+        report("poller-include", POLLER_INCLUDE_RE, "具体 Poller 头只准被 Poller 的实现自己与 loop/poller.cpp 引用")
     if rel in CORE_FILES:
         report("raw-io", RAW_IO_RE, "协议核心与 loop 不直接收发，经 StreamDriver")
     return problems
@@ -140,8 +140,8 @@ SELFTEST_BAD = [
     ("base/net/stream/internal/connector.cpp", "int f() { return EPOLLIN; }\n", "epoll"),
     ("base/net/loop/event_loop.cpp", "void g(int fd) { ::epoll_ctl(fd, 1, 2, nullptr); }\n", "epoll"),
     ("base/net/rudp/internal/udp_socket.cpp", "void g() { struct pollfd p; ::poll(&p, 1, 0); }\n", "poll"),
-    ("base/net/stream/internal/acceptor.cpp", '#include "base/net/io/epoll/epoll_backend.h"\n', "backend-include"),
-    ("base/net/loop/event_loop.cpp", '#include "base/net/io/poll/poll_backend.h"\n', "backend-include"),
+    ("base/net/stream/internal/acceptor.cpp", '#include "base/net/loop/poller/epoll_poller.h"\n', "poller-include"),
+    ("base/net/loop/event_loop.cpp", '#include "base/net/loop/poller/poll_poller.h"\n', "poller-include"),
     ("base/net/stream/internal/stream_connection.cpp", "void g(int fd, char* b) { ::read(fd, b, 1); }\n", "raw-io"),
     ("base/net/stream/internal/layered_stream_connection.cpp", "void g(int fd) { ::sendmsg(fd, nullptr, 0); }\n", "raw-io"),
     ("base/net/stream/internal/plain_stream_connection.h", "inline void g(int fd) { ::shutdown(fd, 1); }\n", "raw-io"),
@@ -154,9 +154,9 @@ SELFTEST_GOOD = [
     # 事件位宏是中立词汇，到处可用
     ("base/net/stream/internal/acceptor.cpp", "int ev = POLLIN | POLLRDHUP;\n"),
     # 后端自己可以用自己的系统调用
-    ("base/net/io/epoll/epoll_backend.cpp", "#include <sys/epoll.h>\nint f() { return ::epoll_wait(1, nullptr, 0, 0); }\n"),
-    ("base/net/io/poll/poll_backend.cpp", "int f(struct pollfd* p) { return ::poll(p, 1, 0); }\n"),
-    ("base/net/io/event_backend_factory.cpp", '#include "base/net/io/epoll/epoll_backend.h"\n'),
+    ("base/net/loop/poller/epoll_poller.cpp", "#include <sys/epoll.h>\nint f() { return ::epoll_wait(1, nullptr, 0, 0); }\n"),
+    ("base/net/loop/poller/poll_poller.cpp", "int f(struct pollfd* p) { return ::poll(p, 1, 0); }\n"),
+    ("base/net/loop/poller.cpp", '#include "base/net/loop/poller/epoll_poller.h"\n'),
     # 协议核心里调用 driver 的同名成员不算（不是 :: 全局调用）
     ("base/net/stream/internal/stream_connection.cpp", "void g() { driver_.Read(nullptr, 0); driver_.Send(nullptr, 0, 0); }\n"),
     ("base/net/stream/internal/stream_connection.cpp", "void g() { sock::Accept(1, a, b); stream.write(1); }\n"),

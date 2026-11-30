@@ -1,5 +1,5 @@
-// 后端契约：IFdWatcher / IEventBackend 的行为，在 EpollBackend 与 PollBackend 上各跑一遍（同一组用例，模板参数是后端类型）；
-// 外加 EventLoop 不依赖 fd 的证明（FakeBackend：没有 fd、没有 IFdWatcher）。
+// Poller 契约：登记、分发、生命周期规则，在 EpollPoller 与 PollPoller 上各跑一遍（同一组用例，模板参数是实现类型）；
+// 外加 EventLoop 不依赖 fd 的证明（FakePoller：没有 fd）。
 // 无测试框架依赖：失败即 abort。并发用例带超时，卡死也会 abort 而不是挂住 ctest。
 //
 // 用 InjectBatchForTest 手工固定“同一批事件”的顺序，不依赖内核返回顺序：
@@ -21,11 +21,9 @@
 #include <thread>
 #include <vector>
 
-#include "base/net/io/epoll/epoll_backend.h"
-#include "base/net/io/event_backend_interface.h"
-#include "base/net/io/fd_watcher_interface.h"
-#include "base/net/io/poll/poll_backend.h"
-#include "base/net/io/ready_event.h"
+#include "base/net/loop/poller/epoll_poller.h"
+#include "base/net/loop/poller.h"
+#include "base/net/loop/poller/poll_poller.h"
 #include "base/net/loop/event_loop.h"
 
 using namespace breeze;
@@ -100,7 +98,7 @@ struct Probe
     Probe(const Probe&) = delete;
     Probe& operator=(const Probe&) = delete;
 
-    EventSource source = EventSource::Of<Probe, &Probe::OnEvents>(this);
+    Channel source = Channel::Of<Probe, &Probe::OnEvents>(this);
     int calls = 0;
     std::uint32_t last = 0;
     std::function<void()> hook;
@@ -115,20 +113,20 @@ struct Probe
 };
 
 template <class B>
-std::unique_ptr<B> MakeBackend()
+std::unique_ptr<B> MakePoller()
 {
     auto b = std::make_unique<B>();
     CHECK(b->Init() == 0);
     return b;
 }
 
-// ---- IFdWatcher ----
+// ---- Poller ----
 
 // 同一批里先到的回调注销了后到的源：旧事件被丢弃；同一个源重新 Watch 之后恢复分发。
 template <class B>
 void TestUnwatchDropsPendingEventInSameBatch()
 {
-    auto b = MakeBackend<B>();
+    auto b = MakePoller<B>();
     Pipe pa;
     Pipe pb;
     Probe a;
@@ -137,7 +135,7 @@ void TestUnwatchDropsPendingEventInSameBatch()
     CHECK(b->Watch(pb.r, POLLIN, victim.source) == 0);
     a.hook = [&] { b->Unwatch(pb.r, victim.source); };
 
-    const ReadyEvent batch[] = {{&a.source, POLLIN}, {&victim.source, POLLIN}};
+    const Poller::ReadyEvent batch[] = {{&a.source, POLLIN}, {&victim.source, POLLIN}};
     b->InjectBatchForTest(batch, 2);
     b->Dispatch();
     CHECK(a.calls == 1);
@@ -145,7 +143,7 @@ void TestUnwatchDropsPendingEventInSameBatch()
     CHECK(!victim.source.armed());
 
     CHECK(b->Watch(pb.r, POLLIN, victim.source) == 0); // 同一个源重新 Watch：回调常驻，恢复分发
-    const ReadyEvent again[] = {{&victim.source, POLLIN}};
+    const Poller::ReadyEvent again[] = {{&victim.source, POLLIN}};
     b->InjectBatchForTest(again, 1);
     b->Dispatch();
     CHECK(victim.calls == 1);
@@ -155,7 +153,7 @@ void TestUnwatchDropsPendingEventInSameBatch()
 template <class B>
 void TestSameFdNewOwnerGetsOnlyItsOwnEvents()
 {
-    auto b = MakeBackend<B>();
+    auto b = MakePoller<B>();
     Pipe p;
     Probe old_owner;
     Probe new_owner;
@@ -163,7 +161,7 @@ void TestSameFdNewOwnerGetsOnlyItsOwnEvents()
     b->Unwatch(p.r, old_owner.source);
     CHECK(b->Watch(p.r, POLLIN, new_owner.source) == 0);
 
-    const ReadyEvent batch[] = {{&old_owner.source, POLLIN}, {&new_owner.source, POLLIN}};
+    const Poller::ReadyEvent batch[] = {{&old_owner.source, POLLIN}, {&new_owner.source, POLLIN}};
     b->InjectBatchForTest(batch, 2);
     b->Dispatch();
     CHECK(old_owner.calls == 0);
@@ -174,7 +172,7 @@ void TestSameFdNewOwnerGetsOnlyItsOwnEvents()
 template <class B>
 void TestWatchFailureLeavesSourceDisarmed()
 {
-    auto b = MakeBackend<B>();
+    auto b = MakePoller<B>();
     Probe bad;
     CHECK(b->Watch(-1, POLLIN, bad.source) != 0);
     CHECK(!bad.source.armed());
@@ -187,7 +185,7 @@ void TestWatchFailureLeavesSourceDisarmed()
     CHECK(!second.source.armed());
     CHECK(first.source.armed());
 
-    const ReadyEvent batch[] = {{&bad.source, POLLIN}, {&second.source, POLLIN}, {&first.source, POLLIN}};
+    const Poller::ReadyEvent batch[] = {{&bad.source, POLLIN}, {&second.source, POLLIN}, {&first.source, POLLIN}};
     b->InjectBatchForTest(batch, 3);
     b->Dispatch();
     CHECK(bad.calls == 0 && second.calls == 0 && first.calls == 1);
@@ -196,8 +194,8 @@ void TestWatchFailureLeavesSourceDisarmed()
 // 回调里可以销毁自己：Dispatch 在回调返回后不再访问它（asan / tsan 下会抓到违反）。
 struct SelfDestroy
 {
-    EventSource source = EventSource::Of<SelfDestroy, &SelfDestroy::OnEvents>(this);
-    IFdWatcher* watcher = nullptr;
+    Channel source = Channel::Of<SelfDestroy, &SelfDestroy::OnEvents>(this);
+    Poller* watcher = nullptr;
     int fd = -1;
     void OnEvents(std::uint32_t)
     {
@@ -209,7 +207,7 @@ struct SelfDestroy
 template <class B>
 void TestCallbackMayDestroyItsOwnSource()
 {
-    auto b = MakeBackend<B>();
+    auto b = MakePoller<B>();
     Pipe p;
     Pipe q;
     auto* victim = new SelfDestroy;
@@ -219,7 +217,7 @@ void TestCallbackMayDestroyItsOwnSource()
     Probe after;
     CHECK(b->Watch(q.r, POLLIN, after.source) == 0);
 
-    const ReadyEvent batch[] = {{&victim->source, POLLIN}, {&after.source, POLLIN}};
+    const Poller::ReadyEvent batch[] = {{&victim->source, POLLIN}, {&after.source, POLLIN}};
     b->InjectBatchForTest(batch, 2);
     b->Dispatch();
     CHECK(after.calls == 1); // 自毁之后，同一批里后面的源照常分发
@@ -229,7 +227,7 @@ void TestCallbackMayDestroyItsOwnSource()
 template <class B>
 void TestWatchFromInsideCallback()
 {
-    auto b = MakeBackend<B>();
+    auto b = MakePoller<B>();
     Pipe pa;
     Pipe pl;
     Probe a;
@@ -237,7 +235,7 @@ void TestWatchFromInsideCallback()
     CHECK(b->Watch(pa.r, POLLIN, a.source) == 0);
     a.hook = [&] { CHECK(b->Watch(pl.r, POLLIN, late.source) == 0); };
 
-    const ReadyEvent batch[] = {{&a.source, POLLIN}};
+    const Poller::ReadyEvent batch[] = {{&a.source, POLLIN}};
     b->InjectBatchForTest(batch, 1);
     b->Dispatch();
     CHECK(late.source.armed());
@@ -251,7 +249,7 @@ void TestWatchFromInsideCallback()
 template <class B>
 void TestModifyChangesInterestKeepsSource()
 {
-    auto b = MakeBackend<B>();
+    auto b = MakePoller<B>();
     int sv[2];
     CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv) == 0);
     Probe s;
@@ -274,13 +272,13 @@ void TestModifyChangesInterestKeepsSource()
     ::close(sv[0]);
 }
 
-// ---- IEventBackend ----
+// ---- Poller ----
 
 // Wait 只收集、不回调；Dispatch 才分发。
 template <class B>
 void TestWaitCollectsDispatchCallsBack()
 {
-    auto b = MakeBackend<B>();
+    auto b = MakePoller<B>();
     Pipe p;
     Probe s;
     CHECK(b->Watch(p.r, POLLIN, s.source) == 0);
@@ -297,7 +295,7 @@ void TestWaitCollectsDispatchCallsBack()
 template <class B>
 void TestWaitTimesOut()
 {
-    auto b = MakeBackend<B>();
+    auto b = MakePoller<B>();
     const auto t0 = Clock::now();
     CHECK(b->Wait(30) == 0);
     CHECK(Clock::now() - t0 >= 25ms);
@@ -307,7 +305,7 @@ void TestWaitTimesOut()
 template <class B>
 void TestWakeFromOtherThread()
 {
-    auto b = MakeBackend<B>();
+    auto b = MakePoller<B>();
     std::atomic<bool> returned{false};
     std::thread t(
         [&]
@@ -328,7 +326,7 @@ void TestWakeFromOtherThread()
 template <class B>
 void TestWakeBeforeWaitIsNotLost()
 {
-    auto b = MakeBackend<B>();
+    auto b = MakePoller<B>();
     b->Wake();
     const auto t0 = Clock::now();
     CHECK(b->Wait(5000) == 1);
@@ -337,7 +335,7 @@ void TestWakeBeforeWaitIsNotLost()
 }
 
 template <class B>
-void RunBackendContract()
+void RunPollerContract()
 {
     TestUnwatchDropsPendingEventInSameBatch<B>();
     TestSameFdNewOwnerGetsOnlyItsOwnEvents<B>();
@@ -351,11 +349,11 @@ void RunBackendContract()
     TestWakeBeforeWaitIsNotLost<B>();
 }
 
-// ---- PollBackend 特有：已登记的 fd 在 Unwatch 之前被关闭 ----
-// epoll 靠内核自动摘除，这种违规“碰巧没事”；poll 会报 POLLNVAL，后端摘掉这条登记且不碰（可能已销毁的）拥有者。
+// ---- PollPoller 特有：已登记的 fd 在 Unwatch 之前被关闭 ----
+// epoll 靠内核自动摘除，这种违规“碰巧没事”；poll 会报 POLLNVAL，Poller 摘掉这条登记且不碰（可能已销毁的）拥有者。
 void TestPollDropsClosedFdWithoutUnwatch()
 {
-    auto b = MakeBackend<PollBackend>();
+    auto b = MakePoller<PollPoller>();
     Probe s;
     {
         Pipe p;
@@ -372,9 +370,9 @@ void TestPollDropsClosedFdWithoutUnwatch()
     b->Unwatch(q.r, s2.source);
 }
 
-// ---- FakeBackend：没有 fd、没有 IFdWatcher 的后端，用来证明 EventLoop 本身不依赖 epoll ----
+// ---- FakePoller：没有 fd 的 Poller，用来证明 EventLoop 本身不依赖 epoll ----
 
-class FakeBackend final : public IEventBackend
+class FakePoller final : public Poller
 {
 public:
     [[nodiscard]] int Init() override { return 0; }
@@ -406,7 +404,10 @@ public:
         cv_.notify_one();
     }
 
-    // watcher() 用默认实现：返回空。
+    // 没有 fd：登记类调用都是空操作（EventLoop 核心不会调用它们）。
+    [[nodiscard]] int Watch(int, std::uint32_t, Channel&) override { return ENOTSUP; }
+    void Modify(int, std::uint32_t, Channel&) override {}
+    void Unwatch(int, Channel&) override {}
 
     std::atomic<int> waits{0};
     std::atomic<int> dispatches{0};
@@ -421,9 +422,9 @@ struct FakeLoop
 {
     FakeLoop()
     {
-        auto fake = std::make_unique<FakeBackend>();
-        backend = fake.get();
-        CHECK(loop.InitWithBackendForTest({}, std::move(fake)) == 0);
+        auto fake = std::make_unique<FakePoller>();
+        poller = fake.get();
+        CHECK(loop.InitWithPollerForTest({}, std::move(fake)) == 0);
         thread = std::thread([this] { loop.Run(); });
     }
     ~FakeLoop() { Stop(); }
@@ -435,14 +436,13 @@ struct FakeLoop
         thread.join();
     }
     EventLoop loop;
-    FakeBackend* backend = nullptr;
+    FakePoller* poller = nullptr;
     std::thread thread;
 };
 
-void TestLoopRunsWithoutFdsOrWatcher()
+void TestLoopRunsWithoutFds()
 {
     FakeLoop f;
-    CHECK(f.loop.watcher() == nullptr);
     std::atomic<std::thread::id> ran_on{};
     std::atomic<bool> done{false};
     f.loop.Post(
@@ -456,7 +456,7 @@ void TestLoopRunsWithoutFdsOrWatcher()
 }
 
 // 多生产者并发 Post：没有丢唤醒（丢了就会超时 abort）。
-void TestNoLostWakeupWithFakeBackend()
+void TestNoLostWakeupWithFakePoller()
 {
     FakeLoop f;
     constexpr int kProducers = 4;
@@ -477,8 +477,8 @@ void TestNoLostWakeupWithFakeBackend()
     CHECK(WaitUntil([&] { return executed.load() == kProducers * kPerProducer; }, 60s));
 }
 
-// 定时器经 Wait 的超时到期：loop 算出的等待时长被后端遵守。
-void TestTimerFiresWithFakeBackend()
+// 定时器经 Wait 的超时到期：loop 算出的等待时长被 Poller 遵守。
+void TestTimerFiresWithFakePoller()
 {
     FakeLoop f;
     std::atomic<bool> fired{false};
@@ -511,8 +511,8 @@ void TestEveryWaitIsFollowedByDispatch()
         CHECK(WaitUntil([&] { return done.load(); }));
     }
     f.Stop();
-    const int waits = f.backend->waits.load();
-    const int dispatches = f.backend->dispatches.load();
+    const int waits = f.poller->waits.load();
+    const int dispatches = f.poller->dispatches.load();
     CHECK(waits > 0);
     CHECK(dispatches == waits); // Run 返回时每一轮 RunOnce 都已完成：Wait 与 Dispatch 成对
 }
@@ -521,15 +521,15 @@ void TestEveryWaitIsFollowedByDispatch()
 
 int main()
 {
-    RunBackendContract<EpollBackend>();
-    RunBackendContract<PollBackend>();
+    RunPollerContract<EpollPoller>();
+    RunPollerContract<PollPoller>();
     TestPollDropsClosedFdWithoutUnwatch();
 
-    TestLoopRunsWithoutFdsOrWatcher();
-    TestNoLostWakeupWithFakeBackend();
-    TestTimerFiresWithFakeBackend();
+    TestLoopRunsWithoutFds();
+    TestNoLostWakeupWithFakePoller();
+    TestTimerFiresWithFakePoller();
     TestQuitDrainsPostedTasks();
     TestEveryWaitIsFollowedByDispatch();
-    std::puts("event_backend_test: ok");
+    std::puts("poller_test: ok");
     return 0;
 }

@@ -17,7 +17,7 @@
 #include <span>
 
 #include "base/net/endpoint/endpoint.h"
-#include "base/net/io/event_source.h"
+#include "base/net/loop/channel.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/rudp/rudp_options.h"
 #include "base/net/socket/unique_fd.h"
@@ -77,7 +77,7 @@ public:
 private:
     UdpSocket(EventLoop& loop, UniqueFd fd, Endpoint local, IDatagramHandler& handler)
         : loop_(loop)
-        , event_source_(EventSource::Of<UdpSocket, &UdpSocket::OnEvents>(this))
+        , channel_(Channel::Of<UdpSocket, &UdpSocket::OnEvents>(this))
         , fd_(std::move(fd))
         , handler_(handler)
         , local_(std::move(local))
@@ -97,7 +97,7 @@ private:
     int ReadBatch();
 
     EventLoop& loop_;
-    EventSource event_source_;
+    Channel channel_;
     UniqueFd fd_;
     IDatagramHandler& handler_;
     Endpoint local_;

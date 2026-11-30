@@ -1,9 +1,9 @@
-// 字节流连接的 fd IO 层（就绪式后端共用，只依赖 IFdWatcher 与 POLL* 位，换 epoll / poll 不用改）。
-// 持有：fd、事件源（EventSource）、是否已登记、是否关注可写；提供：登记 / 关注事件、非阻塞读写、半关闭、取 socket 错误、
+// 字节流连接的 fd IO 层（就绪式后端共用，只经 EventLoop::Watch 登记、只用 POLL* 位，换 epoll / poll 不用改）。
+// 持有：fd、事件源（Channel）、是否已登记、是否关注可写；提供：登记 / 关注事件、非阻塞读写、半关闭、取 socket 错误、
 // 以及 HUP → ERR → IN/RDHUP → OUT 的事件分发。不持有：出站队列、帧头、水位、消息记账、关闭策略——那些是协议核心
 // （StreamConnection）的事，driver 看不见业务消息、TLS 内容或慢消费者策略。
 //
-// 值类型，内嵌在 StreamConnection 里紧跟 vptr：24 字节（EventSource 16 + fd 4 + 两个标志 2，补齐到 8），
+// 值类型，内嵌在 StreamConnection 里紧跟 vptr：24 字节（Channel 16 + fd 4 + 两个标志 2，补齐到 8），
 // 其后的热字段偏移与拆出之前完全一致。热函数都是内联的，调用点生成的代码与原来直接写系统调用一致。
 //
 // 它是“就绪式后端共用的 fd IO 层”，不是完成式后端（io_uring / IOCP）的扩展缝：核心写路径本身是就绪式的
@@ -20,8 +20,8 @@
 #include <cstdint>
 #include <utility>
 
-#include "base/net/io/event_source.h"
-#include "base/net/io/fd_watcher_interface.h"
+#include "base/net/loop/channel.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/socket/unique_fd.h"
 
 namespace breeze
@@ -42,7 +42,7 @@ public:
     template <class Owner, void (Owner::*Fn)(std::uint32_t)>
     void Bind(Owner* owner) noexcept
     {
-        source_ = EventSource::Of<Owner, Fn>(owner);
+        source_ = Channel::Of<Owner, Fn>(owner);
     }
 
     int fd() const noexcept { return fd_.get(); }
@@ -52,20 +52,20 @@ public:
     // ---- 登记与关注事件 ----
 
     // 登记 fd，关注可读与对端半关闭（水平触发）。返回 errno：登记失败是可恢复的资源耗尽，调用方只关这一条连接。
-    [[nodiscard]] int Attach(IFdWatcher& w)
+    [[nodiscard]] int Attach(EventLoop& loop)
     {
-        const int e = w.Watch(fd_.get(), POLLIN | POLLRDHUP, source_);
+        const int e = loop.Watch(fd_.get(), POLLIN | POLLRDHUP, source_);
         if (e == 0)
             attached_ = true;
         return e;
     }
 
     // 注销。已登记才做，重复调用是空操作。
-    void Detach(IFdWatcher& w)
+    void Detach(EventLoop& loop)
     {
         if (!attached_)
             return;
-        w.Unwatch(fd_.get(), source_);
+        loop.Unwatch(fd_.get(), source_);
         attached_ = false;
     }
 
@@ -73,23 +73,23 @@ public:
     // 暂停时连 POLLRDHUP 一起摘：它水平触发，对端半关闭后会一直就绪，保留着就是空转。
     // POLLERR / POLLHUP 不需要订阅，内核总会报，所以暂停的连接遇到 RST 照样被关掉。
     // 未登记、或写兴趣没有变化，是空操作。
-    void SetWriteInterest(IFdWatcher& w, bool want, bool paused)
+    void SetWriteInterest(EventLoop& loop, bool want, bool paused)
     {
         if (want == want_write_ || !attached_)
             return;
         want_write_ = want;
-        ApplyInterest(w, paused);
+        ApplyInterest(loop, paused);
     }
 
     // 读兴趣变化（PauseRead / ResumeRead）后重新合成关注集。未登记是空操作。
-    void ApplyInterest(IFdWatcher& w, bool paused)
+    void ApplyInterest(EventLoop& loop, bool paused)
     {
         if (!attached_)
             return;
         std::uint32_t ev = paused ? 0u : static_cast<std::uint32_t>(POLLIN | POLLRDHUP);
         if (want_write_)
             ev |= POLLOUT;
-        w.Modify(fd_.get(), ev, source_);
+        loop.Modify(fd_.get(), ev, source_);
     }
 
     // ---- 非阻塞收发 ----
@@ -175,7 +175,7 @@ public:
     }
 
 private:
-    EventSource source_;
+    Channel source_;
     UniqueFd fd_;
     bool attached_ = false;   // 是否已登记
     bool want_write_ = false; // 关注事件里是否带 POLLOUT

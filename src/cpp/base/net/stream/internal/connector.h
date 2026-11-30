@@ -11,7 +11,7 @@
 
 #include "base/net/codec/frame_codec_interface.h"
 #include "base/net/connection/connection_handler_interface.h"
-#include "base/net/io/event_source.h"
+#include "base/net/loop/channel.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/stream/internal/backoff.h"
@@ -102,7 +102,7 @@ private:
     void CancelAttempt();
 
     EventLoop& loop_;
-    EventSource event_source_; // Connecting 阶段 fd_ 的事件源
+    Channel channel_; // Connecting 阶段 fd_ 的事件源
     const Endpoint endpoint_;
     const ConnectionOptions conn_options_;
     const TcpOptions tcp_options_;

@@ -276,7 +276,7 @@ public:
 //   iov    读用 readv（2 个 iovec）、写用 sendmsg（把回包从第 4 字节处切成 2 个 iovec，等同"帧头 + payload"）——与
 //   breeze 同形状的系统调用 rdhup  epoll 注册带 EPOLLRDHUP（breeze 有） cold   每连接一个 2KB 读缓冲，readv
 //   读进它、回包从它发出（breeze 的每连接 Buffer）；否则所有连接共用一块 64KB ptr    epoll 的 data
-//   存指向每连接对象的指针，而不是 fd（breeze 存 EventSource*）
+//   存指向每连接对象的指针，而不是 fd（breeze 存 Channel*）
 struct RawOptions
 {
     bool iov = false;

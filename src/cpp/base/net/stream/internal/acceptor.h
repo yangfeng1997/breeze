@@ -13,7 +13,7 @@
 #include <optional>
 
 #include "base/net/endpoint/endpoint.h"
-#include "base/net/io/event_source.h"
+#include "base/net/loop/channel.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/socket/unique_fd.h"
 
@@ -56,7 +56,7 @@ private:
     static constexpr int kMaxAcceptPerEvent = 64;
 
     EventLoop& loop_;
-    EventSource event_source_; // 监听 fd 的事件源；Listen 时 Watch，Stop 时 Unwatch
+    Channel channel_; // 监听 fd 的事件源；Listen 时 Watch，Stop 时 Unwatch
     Endpoint endpoint_;
     OnAccept on_accept_;
     UniqueFd listen_fd_;
