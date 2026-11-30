@@ -1,11 +1,16 @@
 // 无测试框架依赖：失败即 abort。并发用例带超时，卡死也会 abort 而不是挂住 ctest；
 // 唤醒协议靠 tsan 预设与这里的长压力一起验证（丢唤醒是逻辑错误，不是数据竞争，tsan 抓不到）。
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -294,6 +299,91 @@ void TestRunOnceOnCallerThread()
     CHECK(loop.InLoopThread());
 }
 
+// ---- 线程绑定：未运行 / 运行中 / 已停止 ----
+
+// 运行中只有 loop 线程算 InLoopThread；Run 返回之后绑定解除，持有线程（比如 join 之后的 main）可以直接使用 loop 线程专用的 API
+// （echo_test 里 loop 线程退出之后在 main 线程析构 Acceptor 就是这样）。
+void TestStoppedLoopBelongsToCaller()
+{
+    EventLoopThread lt;
+    CHECK(lt.loop.InLoopThread()); // 未运行：装配阶段，不限线程
+    lt.Start();
+    std::atomic<bool> ran{false};
+    lt.loop.Post([&] { ran = true; });
+    CHECK(WaitUntil([&] { return ran.load(); }));
+    CHECK(!lt.loop.InLoopThread()); // 运行中：main 线程不是 loop 线程
+    lt.Stop();
+    CHECK(lt.loop.InLoopThread()); // 已停止：归持有线程
+    lt.loop.AssertInLoopThread();
+}
+
+// 线程局部的“正在驱动的 loop”不能留成野指针：同一块存储上先后构造两个 loop，前一个在本线程 RunOnce 过之后销毁，
+// 后一个在别的线程运行时，本线程不能把它误判成 loop 线程（旧写法里 t_running_loop 永远不清，地址相同就会误判）。
+void TestStaleThreadLocalIsCleared()
+{
+    std::optional<EventLoop> slot;
+    slot.emplace();
+    CHECK(slot->Init() == 0);
+    slot->RunOnce(0);
+    CHECK(slot->InLoopThread());
+    slot.reset();
+
+    slot.emplace();
+    CHECK(slot->Init() == 0);
+    std::atomic<bool> running{false};
+    std::thread t([&] {
+        slot->Post([&] { running = true; });
+        slot->Run();
+    });
+    CHECK(WaitUntil([&] { return running.load(); }));
+    CHECK(!slot->InLoopThread());
+    // CallSync 在非 loop 线程上必须真的投递过去，而不是就地执行。
+    std::atomic<std::thread::id> ran_on{};
+    CHECK(slot->CallSync([&] { ran_on = std::this_thread::get_id(); return 0; }) == 0);
+    CHECK(ran_on.load() == t.get_id());
+    slot->Quit();
+    t.join();
+}
+
+// 一个线程同一时刻只能驱动一个 EventLoop：在子进程里验证第二个会 LOG_FATAL（abort）。
+// tsan 下不跑：fork 之后的子进程不应该再起线程，tsan 对多线程进程里的 fork 有警告。
+void TestOneThreadDrivesOneLoop()
+{
+#if defined(__SANITIZE_THREAD__)
+    return;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+    return;
+#endif
+#endif
+    const pid_t pid = ::fork();
+    CHECK(pid >= 0);
+    if (pid == 0)
+    {
+        EventLoop a;
+        EventLoop b;
+        if (a.Init() != 0 || b.Init() != 0)
+            ::_exit(2);
+        a.RunOnce(0);
+        b.RunOnce(0); // 应当 abort
+        ::_exit(0);   // 走到这里说明没有拦住
+    }
+    int status = 0;
+    CHECK(::waitpid(pid, &status, 0) == pid);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+
+    // 前一个销毁之后，同一线程可以再驱动新的（t_running_loop 随销毁清掉）。
+    {
+        EventLoop a;
+        CHECK(a.Init() == 0);
+        a.RunOnce(0);
+    }
+    EventLoop b;
+    CHECK(b.Init() == 0);
+    b.RunOnce(0);
+    CHECK(b.InLoopThread());
+}
+
 } // namespace
 
 int main()
@@ -312,6 +402,9 @@ int main()
     TestCancelledTimerDoesNotShortenWait();
     TestRunOnceWaitsForNearestTimer();
     TestRunOnceOnCallerThread();
+    TestStoppedLoopBelongsToCaller();
+    TestStaleThreadLocalIsCleared();
+    TestOneThreadDrivesOneLoop();
     std::puts("event_loop_test: ok");
     return 0;
 }

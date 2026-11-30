@@ -21,7 +21,7 @@ EventLoop::EventLoop(NowFn now)
 
 // 在这里定义（而不是头文件里默认）：销毁连接表需要 IConnection 是完整类型。
 // 没有走正常关闭流程就析构时，剩下的连接直接销毁（fd 随之关闭），不再回调 OnClosed。
-EventLoop::~EventLoop() = default;
+EventLoop::~EventLoop() { ReleaseLoopThread(); }
 
 int EventLoop::Init(const EventLoopOptions& options)
 {
@@ -58,14 +58,25 @@ thread_local const EventLoop* t_running_loop = nullptr;
 
 void EventLoop::BindLoopThread()
 {
-    t_running_loop = this;
+    // 快路径：本线程已经在驱动本 loop（每轮 RunOnce 都走这里，一次 TLS 读加一次比较）。
+    if (t_running_loop == this)
+        return;
+    if (t_running_loop != nullptr)
+        LOG_FATAL("一个线程只能驱动一个 EventLoop：本线程已经在驱动另一个，先让它 Run 返回或销毁");
     const auto self = std::this_thread::get_id();
     const auto cur = loop_tid_.load(std::memory_order_relaxed);
-    if (cur == self)
-        return;
-    if (cur != std::thread::id{})
+    if (cur != std::thread::id{} && cur != self)
         LOG_FATAL("EventLoop 被第二个线程驱动（Run / RunOnce 只能在同一个线程上调用）");
     loop_tid_.store(self, std::memory_order_relaxed);
+    t_running_loop = this;
+}
+
+void EventLoop::ReleaseLoopThread() noexcept
+{
+    if (t_running_loop != this)
+        return;
+    t_running_loop = nullptr;
+    loop_tid_.store(std::thread::id{}, std::memory_order_relaxed);
 }
 
 bool EventLoop::InLoopThread() const noexcept
@@ -463,6 +474,7 @@ void EventLoop::Run()
         RunTasks(n);
         ProcessClosing();
     }
+    ReleaseLoopThread(); // 已停止：绑定解除，归持有线程所有
 }
 
 } // namespace breeze

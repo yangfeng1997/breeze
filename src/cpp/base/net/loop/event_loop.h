@@ -3,8 +3,11 @@
 // 不是公开类型（业务代码不该直接用）：Run / RunOnce 不创建线程，线程由使用方（将来是 EventLoopGroup）创建并持有，
 // 所以 loop 可以独立存在，测试直接在当前线程 RunOnce。
 //
-// 线程规则：Post / Quit 任意线程可调；其余成员只能在 loop 线程调用。loop 开始运行之前（Run / RunOnce 首次调用前）
-// 是单线程的装配阶段，任何线程都可以调用；开始运行后，装配线程不能再碰它。
+// 线程规则：Post / Quit 任意线程可调；其余成员只能在 loop 线程调用。loop 有三个状态：
+// - 未运行（Run / RunOnce 首次调用前）：单线程的装配阶段，任何线程都可以调用，装配完成后才开始运行；
+// - 运行中：绑定到第一次调用 Run / RunOnce 的线程，别的线程不能碰它（InLoopThread 为假），也不能再驱动它；
+// - 已停止（Run 返回之后）：绑定解除，归持有线程所有，可以直接析构 Acceptor / Server 等依附在它上面的对象。
+// 一个线程同一时刻只能驱动一个 EventLoop（muduo 同款），先让前一个 Run 返回或销毁。
 
 #pragma once
 
@@ -115,18 +118,20 @@ public:
     void AssertInLoopThread() const;
 
     // fd 登记：Acceptor / Connector / 各连接经这三个函数登记自己的 Channel，规则见 poller.h。
-    // 线程断言还没加：loop 停止之后由持有线程析构 Acceptor 是合法的（echo_test 就这样），而 loop_tid_ 还记着已退出的线程，
-    // 要等 loop 有“已停止”状态之后再加（docs/网络库设计.md §13.11）。
+    // Debug 下断言在 loop 线程（未运行、已停止时不限线程，见上面的状态）。
     [[nodiscard]] int Watch(int fd, std::uint32_t events, Channel& ch)
     {
+        AssertInLoopThreadDebug();
         return poller_->Watch(fd, events, ch);
     }
     void Modify(int fd, std::uint32_t events, Channel& ch)
     {
+        AssertInLoopThreadDebug();
         poller_->Modify(fd, events, ch);
     }
     void Unwatch(int fd, Channel& ch)
     {
+        AssertInLoopThreadDebug();
         poller_->Unwatch(fd, ch);
     }
 
@@ -206,6 +211,14 @@ private:
     Clock::time_point Now() const { return now_ ? now_() : Clock::now(); }
     [[nodiscard]] int InitWith(const EventLoopOptions& options, std::unique_ptr<Poller> poller);
     void BindLoopThread();
+    // Run 返回、或销毁时调用：解除本线程对本 loop 的绑定（进入“已停止”）。不是本线程在驱动它则什么都不做。
+    void ReleaseLoopThread() noexcept;
+    void AssertInLoopThreadDebug() const
+    {
+#ifndef NDEBUG
+        AssertInLoopThread();
+#endif
+    }
     void Wake();
     int NextTimeoutMs(int timeout_ms);
     void RunTask(Task& t);
