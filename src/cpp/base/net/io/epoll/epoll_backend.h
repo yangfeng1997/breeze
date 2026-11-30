@@ -13,6 +13,7 @@
 #include "base/net/io/event_backend_interface.h"
 #include "base/net/io/event_source.h"
 #include "base/net/io/fd_watcher_interface.h"
+#include "base/net/io/ready_event.h"
 #include "base/net/socket/unique_fd.h"
 
 namespace breeze
@@ -39,12 +40,8 @@ public:
     void Modify(int fd, std::uint32_t events, EventSource& src) override;
     void Unwatch(int fd, EventSource& src) override;
 
-    // 仅测试用：用手工构造的一批事件替换 Wait 收集到的结果，让测试不依赖内核的返回顺序；之后调 Dispatch 即按给定顺序分发。
-    struct ReadyEvent
-    {
-        EventSource* source;
-        std::uint32_t events;
-    };
+    // 仅测试用：用手工构造的一批事件替换 Wait 收集到的结果（见 ready_event.h）。
+    using ReadyEvent = breeze::ReadyEvent;
     void InjectBatchForTest(const ReadyEvent* batch, std::size_t n);
 
 private:

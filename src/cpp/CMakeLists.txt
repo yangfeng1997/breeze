@@ -505,6 +505,7 @@ if(BREEZE_BUILD_NET)
     ${NET_DIR}/loop/event_loop.cpp
     ${NET_DIR}/io/event_backend_factory.cpp
     ${NET_DIR}/io/epoll/epoll_backend.cpp
+    ${NET_DIR}/io/poll/poll_backend.cpp
     ${NET_DIR}/socket/unique_fd.cpp
     ${NET_DIR}/socket/socket_address.cpp
     ${NET_DIR}/stream/stream_server.cpp
@@ -854,12 +855,14 @@ if(BREEZE_BUILD_NET)
   # 测试放在被测代码所在的目录，跨组件的集成测试放 testing/。
   # LIB = 链接的库（默认 breeze_net，rudp 的测试用 breeze_net_rudp）。
   # 测试公共件（base/net/testing/net_test_util.h）与别的头一样从 src/cpp 起算 include。
+  # 每个测试另有一个 <名>_poll 变体（标签 poll）：同一个可执行文件，环境变量 BREEZE_NET_TEST_BACKEND=poll 把默认后端
+  # 换成 PollBackend（testing/test_backend_env.cpp 在 main 之前读它）。NO_POLL = 不要 poll 变体（测试本身就直接指定后端）。
   function(breeze_net_test name)
-    cmake_parse_arguments(A "" "DIR;LIB" "" ${ARGN})
+    cmake_parse_arguments(A "NO_POLL" "DIR;LIB" "" ${ARGN})
     if(A_DIR)
-      add_executable(${name} ${NET_DIR}/${A_DIR}/${name}.cpp)
+      add_executable(${name} ${NET_DIR}/${A_DIR}/${name}.cpp ${NET_DIR}/testing/test_backend_env.cpp)
     else()
-      add_executable(${name} ${NET_DIR}/${name}.cpp)
+      add_executable(${name} ${NET_DIR}/${name}.cpp ${NET_DIR}/testing/test_backend_env.cpp)
     endif()
     if(A_LIB)
       target_link_libraries(${name} PRIVATE ${A_LIB})
@@ -870,6 +873,10 @@ if(BREEZE_BUILD_NET)
     add_test(NAME ${name} COMMAND ${name})
     # EventLoop 的任务队列用 moodycamel：tsan 下要带压制清单（原因见 tsan.supp）；其它预设下为空。
     set_tests_properties(${name} PROPERTIES ENVIRONMENT "${BREEZE_TEST_ENV}")
+    if(NOT A_NO_POLL)
+      add_test(NAME ${name}_poll COMMAND ${name})
+      set_tests_properties(${name}_poll PROPERTIES ENVIRONMENT "BREEZE_NET_TEST_BACKEND=poll;${BREEZE_TEST_ENV}" LABELS poll)
+    endif()
   endfunction()
 
   # base/thread 的测试：只依赖 breeze_thread。
@@ -951,6 +958,8 @@ if(BREEZE_BUILD_NET)
   breeze_net_test(http_upgrade_test DIR ws/internal)
   breeze_net_test(unique_fd_test DIR socket)
   breeze_net_test(event_loop_test DIR loop)
+  breeze_net_test(event_backend_test DIR io NO_POLL)
+  breeze_net_test(backend_selection_test DIR io)
   breeze_net_test(connection_table_test DIR loop)
   breeze_net_test(group_registry_test DIR loop)
   breeze_net_test(stream_socket_test DIR stream/internal)
@@ -994,11 +1003,13 @@ if(BREEZE_BUILD_NET)
 
   # framework/net 的测试复用 base/net 的测试公共件（net_test_util.h 带 event_loop.h 与 stream_socket.h）。
   function(breeze_net_module_test name)
-    add_executable(${name} ${NET_MODULE_DIR}/${name}.cpp)
+    add_executable(${name} ${NET_MODULE_DIR}/${name}.cpp ${NET_DIR}/testing/test_backend_env.cpp)
     target_link_libraries(${name} PRIVATE breeze_net_module)
     target_compile_options(${name} PRIVATE -Wall -Wextra)
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES ENVIRONMENT "${BREEZE_TEST_ENV}")
+    add_test(NAME ${name}_poll COMMAND ${name})
+    set_tests_properties(${name}_poll PROPERTIES ENVIRONMENT "BREEZE_NET_TEST_BACKEND=poll;${BREEZE_TEST_ENV}" LABELS poll)
   endfunction()
 
   breeze_net_module_test(main_loop_executor_test)

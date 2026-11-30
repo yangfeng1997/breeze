@@ -78,6 +78,9 @@ public:
 
     // 构造函数不做系统调用，fd 在这里创建。返回 errno，失败时已回滚。
     [[nodiscard]] int Init(const EventLoopOptions& options = {});
+    // 仅测试用：注入一个已经创建好的后端（比如没有 fd 的 FakeBackend），验证 EventLoop 本身不依赖 epoll。
+    // options.backend 被忽略。
+    [[nodiscard]] int InitWithBackendForTest(const EventLoopOptions& options, std::unique_ptr<IEventBackend> backend);
 
     // ---- 任意线程 ----
 
@@ -188,6 +191,7 @@ private:
     static bool TimerLater(const Timer& a, const Timer& b) { return a.when > b.when; }
 
     Clock::time_point Now() const { return now_ ? now_() : Clock::now(); }
+    [[nodiscard]] int InitWith(const EventLoopOptions& options, std::unique_ptr<IEventBackend> backend);
     void BindLoopThread();
     void Wake();
     int WaitMs(int timeout_ms);

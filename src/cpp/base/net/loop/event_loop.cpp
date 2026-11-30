@@ -26,7 +26,18 @@ int EventLoop::Init(const EventLoopOptions& options)
 {
     if (options.max_connections == 0 || options.max_connections > ConnectionTable::kMaxCapacity)
         return EINVAL;
-    std::unique_ptr<IEventBackend> backend = CreateEventBackend(options.backend);
+    return InitWith(options, CreateEventBackend(options.backend));
+}
+
+int EventLoop::InitWithBackendForTest(const EventLoopOptions& options, std::unique_ptr<IEventBackend> backend)
+{
+    if (options.max_connections == 0 || options.max_connections > ConnectionTable::kMaxCapacity)
+        return EINVAL;
+    return InitWith(options, std::move(backend));
+}
+
+int EventLoop::InitWith(const EventLoopOptions& options, std::unique_ptr<IEventBackend> backend)
+{
     if (const int e = backend->Init(); e != 0)
         return e;
     options_ = options;
