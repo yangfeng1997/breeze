@@ -595,11 +595,11 @@ public:
         }
         handler_ = std::make_unique<PongHandler>();
         group_ = std::make_unique<EventLoopGroup>(EventLoopGroupOptions{1, g_table_slots});
+        REQUIRE(group_->Start() == 0); // 服务端构造时要取 group 的 loop，group 必须先 Start
         StreamServerOptions so;
         so.connection.high_water_mark = 64u << 20;
         so.tls = tls_ctx_;
         server_ = std::make_unique<StreamListener>(group_->LoopAt(0), ep, std::move(so), *handler_, std::move(factory), group_.get());
-        REQUIRE(group_->Start() == 0);
         REQUIRE(server_->Start() == 0);
         // IO 线程的 pthread 句柄：绑核与读它的 CPU 时间要用（EventLoop 不暴露句柄，从 loop 线程里取）。
         std::promise<pthread_t> ready;
@@ -2059,10 +2059,10 @@ int Storm(const BenchOptions& o)
     } handler;
     LengthPrefixCodecFactory factory(1 << 20);
     EventLoopGroup group({static_cast<std::uint32_t>(g_io_threads), 65536});
+    REQUIRE(group.Start() == 0); // 服务端构造时要取 group 的 loop，group 必须先 Start
     StreamServerOptions so;
     so.backlog = 4096;
     StreamListener server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), std::move(so), handler, factory, &group);
-    REQUIRE(group.Start() == 0);
     REQUIRE(server.Start() == 0);
     const std::uint16_t port = server.endpoint().port();
 
