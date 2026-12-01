@@ -332,10 +332,10 @@ void TestNoCallbacksAfterServerDestroyed()
         // OnClosed 里睡一会儿：把"服务端析构返回时回调还在进行"这个窗口撑开。析构不等连接回收完的话，处理器随即被释放，
         // 回调醒来就碰到已释放的东西（asan 报堆释放后使用）。
         recorder->on_closed = [](IConnection&, CloseReason) { std::this_thread::sleep_for(30ms); };
-        auto codec = std::make_unique<LengthPrefixCodecFactory>();
+        const LengthPrefixCodecFactory codec;
         ShmUdsDataPath path;
         path.handler = recorder.get();
-        path.factory = codec.get();
+        path.factory = codec;
         auto server = std::make_unique<ShmChannelServer>(GroupAccess::LoopAt(group, 0), ep, NoRetention(), shm_handler, path);
         CHECK(server->Start() == 0);
         std::vector<RawConn> peers;
@@ -344,7 +344,6 @@ void TestNoCallbacksAfterServerDestroyed()
         CHECK(WaitUntil([&] { return recorder->connected_count() == 5; }));
         server.reset();   // 同步销毁：此后不许再有回调
         recorder.reset(); // 处理器随即释放（group 还在跑）
-        codec.reset();
         for (auto& p : peers)
             CHECK(RawSeesEof(p.fd.get()));
         std::this_thread::sleep_for(20ms); // 给 loop 留出回收的时间：有残留回调的话在这段时间里碰到已释放的处理器

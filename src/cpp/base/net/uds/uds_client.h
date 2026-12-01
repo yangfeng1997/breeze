@@ -29,7 +29,7 @@ public:
               UdsClientOptions options,
               ReconnectPolicy policy,
               IConnectionHandler& handler,
-              const IFrameCodecFactory& factory);
+              FrameCodecFactory factory);
 
     // 对端地址（构造时给的）。
     UdsEndpoint peer() const;

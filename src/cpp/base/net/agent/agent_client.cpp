@@ -437,7 +437,6 @@ struct AgentClient::Impl
     Endpoint ep;
     AgentClientOptions opt;
     std::shared_ptr<Adapter> adapter;
-    LengthPrefixCodecFactory default_codec;
 
     std::mutex pick_mu;
     EventLoop* loop = nullptr;
@@ -688,11 +687,10 @@ void AgentClient::Impl::EstablishUds(Handshaker::Result r)
         OnAttachFailed(ENOSPC);
         return;
     }
-    const IFrameCodecFactory& factory = opt.codec != nullptr ? *opt.codec : static_cast<const IFrameCodecFactory&>(default_codec);
     PeerInfo info;
     info.endpoint = ep;
     StreamConnection* conn =
-        StreamConnection::Create(*loop, std::move(r.sock), std::move(info), *adapter, factory.Create(), opt.connection);
+        StreamConnection::Create(*loop, std::move(r.sock), std::move(info), *adapter, opt.codec ? opt.codec() : LengthPrefixCodecFactory()(), opt.connection);
     auto ctx = std::make_unique<KeepAliveContext>();
     ctx->keepalive = adapter;
     conn->SetContext(std::move(ctx));

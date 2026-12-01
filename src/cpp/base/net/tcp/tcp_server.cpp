@@ -25,8 +25,8 @@ TcpServer::TcpServer(EventLoopGroup& group,
                      const TcpEndpoint& endpoint,
                      TcpServerOptions options,
                      IConnectionHandler& handler,
-                     const IFrameCodecFactory& factory)
-    : StreamServer(group, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, factory)
+                     FrameCodecFactory factory)
+    : StreamServer(group, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, std::move(factory))
 {
 }
 
@@ -34,9 +34,9 @@ TcpServer::TcpServer(EventLoop& base,
                      const TcpEndpoint& endpoint,
                      TcpServerOptions options,
                      IConnectionHandler& handler,
-                     const IFrameCodecFactory& factory,
+                     FrameCodecFactory factory,
                      EventLoopGroup* workers)
-    : StreamServer(base, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, factory, workers)
+    : StreamServer(base, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, std::move(factory), workers)
 {
 }
 

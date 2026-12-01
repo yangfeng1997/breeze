@@ -796,7 +796,7 @@ void ShmServerSession::FinishHandshake(const shm::wire::Hello& hello)
     //   ShmRequired   要共享内存；给不了就拒绝
     // 只有"可用性"类的失败才退化；App 自己的问题（容量不合法、准入被拒、名字被占）照常拒绝，不拿退化掩盖。
     const auto tr = static_cast<wire::Transport>(hello.transport);
-    const bool uds_ready = impl_.uds_path.handler != nullptr && impl_.uds_path.factory != nullptr;
+    const bool uds_ready = impl_.uds_path.handler != nullptr && static_cast<bool>(impl_.uds_path.factory);
     if (tr == wire::Transport::kUdsOnly)
     {
         HandleUdsOnly(hello, false, false);
@@ -844,7 +844,7 @@ void ShmServerSession::HandleUdsOnly(const shm::wire::Hello& hello, bool downgra
         return;
     }
     const ShmUdsDataPath& path = impl_.uds_path;
-    if (path.handler == nullptr || path.factory == nullptr)
+    if (path.handler == nullptr || !path.factory)
     {
         Reject(ENOTSUP);
         return;
@@ -919,7 +919,7 @@ void ShmServerSession::HandleUdsOnly(const shm::wire::Hello& hello, bool downgra
     PeerInfo info;
     info.credentials = peer;
     StreamConnection* conn =
-        StreamConnection::Create(loop, std::move(fd), std::move(info), *impl_.uds, path.factory->Create(), path.connection);
+        StreamConnection::Create(loop, std::move(fd), std::move(info), *impl_.uds, path.factory(), path.connection);
     auto ctx = std::make_unique<UdsPeerContext>();
     ctx->busid = busid;
     ctx->cred = peer;

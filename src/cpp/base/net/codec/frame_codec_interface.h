@@ -1,6 +1,6 @@
 // 分帧编解码接口。设计见 docs/网络库设计.md §4.4 / §4.7。
 //
-// IFrameCodec 是**每连接一个实例**、有状态（半包、序号），不能被多线程共享；由 IFrameCodecFactory 在连接建立时创建。
+// IFrameCodec 是**每连接一个实例**、有状态（半包、序号），不能被多线程共享；由 FrameCodecFactory 在连接建立时创建。
 // 库只内置 LengthPrefixCodec（内部链路与测试用）；客户端协议（魔数、序号、加密、压缩）由应用层实现自己的 IFrameCodec。
 //
 // 有状态的协议（WebSocket：HTTP 升级、Ping / Pong / Close、客户端掩码）用 Decode / EncodeHeader 之外那几个有默认实现的
@@ -80,12 +80,9 @@ public:
     virtual void EncodePayload(std::span<std::byte> /*payload*/) noexcept {}
 };
 
-// Create 会被多个 loop 的线程并发调用（accept 在一个 loop，连接可能落在另一个 loop 上），实现必须线程安全。
-class IFrameCodecFactory
-{
-public:
-    virtual ~IFrameCodecFactory() = default;
-    virtual std::unique_ptr<IFrameCodec> Create() const = 0;
-};
+// 每条连接建立时调用一次，创建这条连接的 codec。会被多个 loop 的线程并发调用（accept 在一个 loop，连接可能落在另一个 loop 上），
+// 可调用对象必须线程安全（常见的是无状态 lambda，或只读共享配置）。服务端 / 客户端按值持有它，所以不要求调用方的对象比它们活得久。
+// 内置的 LengthPrefixCodecFactory / WsServerCodecFactory / WsClientCodecFactory 都是这个签名的小对象。
+using FrameCodecFactory = std::function<std::unique_ptr<IFrameCodec>()>;
 
 } // namespace breeze

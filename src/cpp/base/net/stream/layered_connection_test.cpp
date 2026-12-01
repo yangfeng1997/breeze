@@ -48,12 +48,12 @@ struct LServer
 {
     explicit LServer(FakeLayerMode mode = FakeLayerMode::Normal,
                      std::size_t fail_after = 0,
-                     std::unique_ptr<IFrameCodecFactory> codec_factory = nullptr,
+                     FrameCodecFactory codec_factory = {},
                      std::chrono::milliseconds handshake_timeout = 5s)
         : layer(std::make_shared<FakeLayerFactory>(mode, fail_after))
-        , codec(codec_factory ? std::move(codec_factory) : std::make_unique<LengthPrefixCodecFactory>(kMaxFrame))
+        , codec(codec_factory ? std::move(codec_factory) : FrameCodecFactory(LengthPrefixCodecFactory(kMaxFrame)))
         , group({1, 64})
-        , server(group, *Endpoint::Tcp("127.0.0.1", 0), Options(layer, handshake_timeout), rec, *codec)
+        , server(group, *Endpoint::Tcp("127.0.0.1", 0), Options(layer, handshake_timeout), rec, codec)
     {
         rec.on_message = Echo;
         CHECK(group.Start() == 0);
@@ -72,16 +72,16 @@ struct LServer
 
     EventRecorder rec;
     std::shared_ptr<FakeLayerFactory> layer;
-    std::unique_ptr<IFrameCodecFactory> codec;
+    FrameCodecFactory codec;
     EventLoopGroup group;
     StreamServer server;
 };
 
 struct LClient
 {
-    explicit LClient(std::unique_ptr<IFrameCodecFactory> codec_factory = nullptr)
+    explicit LClient(FrameCodecFactory codec_factory = {})
         : layer(std::make_shared<FakeLayerFactory>())
-        , codec(codec_factory ? std::move(codec_factory) : std::make_unique<LengthPrefixCodecFactory>(kMaxFrame))
+        , codec(codec_factory ? std::move(codec_factory) : FrameCodecFactory(LengthPrefixCodecFactory(kMaxFrame)))
         , group({1, 64})
     {
         CHECK(group.Start() == 0);
@@ -94,7 +94,7 @@ struct LClient
     }
     EventRecorder rec;
     std::shared_ptr<FakeLayerFactory> layer;
-    std::unique_ptr<IFrameCodecFactory> codec;
+    FrameCodecFactory codec;
     EventLoopGroup group;
 };
 
@@ -494,7 +494,7 @@ void TestLayeredClientEchoes()
     LServer s;
     LClient cl;
     {
-        StreamClient c(GroupAccess::LoopAt(cl.group, 0), s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, *cl.codec);
+        StreamClient c(GroupAccess::LoopAt(cl.group, 0), s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, cl.codec);
         CHECK(c.Start() == 0);
         cl.rec.WaitConnected(0);
         CHECK(c.Send(Buf("ping")) == SendResult::Ok);
@@ -524,7 +524,7 @@ void TestLayeredClientHandshakeFailureBacksOff()
         fails.emplace_back(e, retry);
     };
     {
-        StreamClient c(GroupAccess::LoopAt(cl.group, 0), s.server.endpoint(), std::move(co), ReconnectPolicy{40ms, 400ms, 2.0, 0.0}, cl.rec, *cl.codec);
+        StreamClient c(GroupAccess::LoopAt(cl.group, 0), s.server.endpoint(), std::move(co), ReconnectPolicy{40ms, 400ms, 2.0, 0.0}, cl.rec, cl.codec);
         CHECK(c.Start() == 0);
         CHECK(WaitUntil(
             [&]
@@ -548,7 +548,7 @@ void TestLayeredClientHandshakeFailureBacksOff()
 void TestLayerAndCodecHandshakeInSameRead()
 {
     const LeakCheck leak;
-    LServer s(FakeLayerMode::Normal, 0, std::make_unique<HelloCodecFactory>(true, HelloMode::Normal));
+    LServer s(FakeLayerMode::Normal, 0, HelloCodecFactory(true, HelloMode::Normal));
     {
         TestClient c(s.server.endpoint());
         c.SendAll(B(std::string("HELO") + FakeXor("H")));
@@ -566,7 +566,7 @@ void TestLayerAndCodecHandshakeInSameRead()
 void TestLayerDoneBeforeCodecHandshake()
 {
     const LeakCheck leak;
-    LServer s(FakeLayerMode::Normal, 0, std::make_unique<HelloCodecFactory>(true, HelloMode::Normal));
+    LServer s(FakeLayerMode::Normal, 0, HelloCodecFactory(true, HelloMode::Normal));
     {
         TestClient c(s.server.endpoint());
         LayerHandshake(c);
@@ -585,10 +585,10 @@ void TestLayerDoneBeforeCodecHandshake()
 void TestClientLayerAndCodecHandshakeEndToEnd()
 {
     const LeakCheck leak;
-    LServer s(FakeLayerMode::Normal, 0, std::make_unique<HelloCodecFactory>(true, HelloMode::Normal));
-    LClient cl(std::make_unique<HelloCodecFactory>(false, HelloMode::Normal));
+    LServer s(FakeLayerMode::Normal, 0, HelloCodecFactory(true, HelloMode::Normal));
+    LClient cl(HelloCodecFactory(false, HelloMode::Normal));
     {
-        StreamClient c(GroupAccess::LoopAt(cl.group, 0), s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, *cl.codec);
+        StreamClient c(GroupAccess::LoopAt(cl.group, 0), s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, cl.codec);
         CHECK(c.Start() == 0);
         cl.rec.WaitConnected(0);
         s.rec.WaitConnected(0);
@@ -642,10 +642,10 @@ public:
     }
 };
 
-class MaskCodecFactory final : public IFrameCodecFactory
+class MaskCodecFactory
 {
 public:
-    std::unique_ptr<IFrameCodec> Create() const override { return std::make_unique<MaskCodec>(); }
+    std::unique_ptr<IFrameCodec> operator()() const { return std::make_unique<MaskCodec>(); }
 };
 
 std::string Mask(std::string s)

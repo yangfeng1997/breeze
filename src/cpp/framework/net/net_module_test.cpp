@@ -188,7 +188,7 @@ public:
 
     ClientModule(App& a,
                  Biz& biz,
-                 const IFrameCodecFactory& f,
+                 FrameCodecFactory f,
                  std::string target,
                  INetClient*& out,
                  std::optional<Explicit> options = std::nullopt)
@@ -216,7 +216,7 @@ public:
 
 private:
     Biz& biz_;
-    const IFrameCodecFactory& f_;
+    FrameCodecFactory f_;
     std::string target_;
     INetClient*& out_;
     std::optional<Explicit> options_;

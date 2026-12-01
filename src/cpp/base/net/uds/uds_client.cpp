@@ -24,8 +24,8 @@ UdsClient::UdsClient(EventLoop& loop,
                      UdsClientOptions options,
                      ReconnectPolicy policy,
                      IConnectionHandler& handler,
-                     const IFrameCodecFactory& factory)
-    : StreamClient(loop, peer.endpoint(), ToStreamOptions(std::move(options)), policy, handler, factory)
+                     FrameCodecFactory factory)
+    : StreamClient(loop, peer.endpoint(), ToStreamOptions(std::move(options)), policy, handler, std::move(factory))
 {
 }
 

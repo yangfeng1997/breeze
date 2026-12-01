@@ -35,7 +35,7 @@ static_assert(std::is_base_of_v<StreamServer, TcpServer> && std::is_base_of_v<St
 static_assert(std::has_virtual_destructor_v<StreamServer> && std::has_virtual_destructor_v<StreamClient>);
 template <typename Server, typename Ep, typename Opts>
 inline constexpr bool kServerCtor =
-    std::is_constructible_v<Server, EventLoopGroup&, const Ep&, Opts, IConnectionHandler&, const IFrameCodecFactory&>;
+    std::is_constructible_v<Server, EventLoopGroup&, const Ep&, Opts, IConnectionHandler&, FrameCodecFactory>;
 template <typename Client, typename Ep, typename Opts>
 inline constexpr bool kClientCtor = std::is_constructible_v<Client,
                                                             EventLoopGroup&,
@@ -43,7 +43,7 @@ inline constexpr bool kClientCtor = std::is_constructible_v<Client,
                                                             Opts,
                                                             ReconnectPolicy,
                                                             IConnectionHandler&,
-                                                            const IFrameCodecFactory&>;
+                                                            FrameCodecFactory>;
 static_assert(kServerCtor<TcpServer, TcpEndpoint, TcpServerOptions>);
 static_assert(!kServerCtor<TcpServer, UdsEndpoint, TcpServerOptions> &&
               !kServerCtor<TcpServer, Endpoint, TcpServerOptions>);

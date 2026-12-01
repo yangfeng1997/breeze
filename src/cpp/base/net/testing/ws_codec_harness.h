@@ -64,10 +64,10 @@ public:
 
 struct WsPeer
 {
-    explicit WsPeer(const IFrameCodecFactory& f, std::optional<Endpoint> ep = std::nullopt)
+    explicit WsPeer(const FrameCodecFactory& f, std::optional<Endpoint> ep = std::nullopt)
     {
         host.peer_.endpoint = std::move(ep);
-        codec = f.Create();
+        codec = f();
         codec->Attach(host);
     }
 

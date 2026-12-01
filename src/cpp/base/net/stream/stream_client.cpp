@@ -16,12 +16,12 @@ namespace breeze
 
 struct StreamClient::Impl
 {
-    Impl(LoopSource s, StreamClientOptions o, ReconnectPolicy p, IConnectionHandler& h, const IFrameCodecFactory& f)
+    Impl(LoopSource s, StreamClientOptions o, ReconnectPolicy p, IConnectionHandler& h, FrameCodecFactory f)
         : src(s)
         , options(std::move(o))
         , policy(p)
         , handler(h)
-        , factory(f)
+        , factory(std::move(f))
     {
     }
 
@@ -30,7 +30,7 @@ struct StreamClient::Impl
     StreamClientOptions options; // 第一次 Start 时整个移进 Connector
     ReconnectPolicy policy;
     IConnectionHandler& handler;
-    const IFrameCodecFactory& factory;
+    FrameCodecFactory factory; // 第一次 Start 时移进 Connector
 
     EventLoop* loop = nullptr; // 第一次 Start 时选定，此后固定
     std::unique_ptr<Connector> connector;
@@ -64,9 +64,9 @@ StreamClient::StreamClient(EventLoop& loop,
                            StreamClientOptions options,
                            ReconnectPolicy policy,
                            IConnectionHandler& handler,
-                           const IFrameCodecFactory& factory)
+                           FrameCodecFactory factory)
     : endpoint_(endpoint)
-    , impl_(std::make_shared<Impl>(LoopSource::Of(loop), std::move(options), policy, handler, factory))
+    , impl_(std::make_shared<Impl>(LoopSource::Of(loop), std::move(options), policy, handler, std::move(factory)))
 {
 }
 
@@ -126,7 +126,7 @@ int StreamClient::Start()
             return EINVAL;
         m.loop = &m.src.PickControlLoop();
         m.connector = std::make_unique<Connector>(
-            *m.loop, endpoint_, std::move(m.options), m.policy, m.handler, m.factory, m.handle);
+            *m.loop, endpoint_, std::move(m.options), m.policy, m.handler, std::move(m.factory), m.handle);
     }
     m.loop->Post([impl = impl_] { impl->StartOnLoop(); });
     return 0;

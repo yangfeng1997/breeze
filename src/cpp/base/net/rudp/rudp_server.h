@@ -2,7 +2,7 @@
 // 设计与威胁模型见 docs/网络库设计.md §4.14。
 //
 // 与 TcpServer 的区别：
-// - 没有 codec / IFrameCodecFactory：消息自带边界，handler 每次收到完整的一条。
+// - 没有 codec / FrameCodecFactory：消息自带边界，handler 每次收到完整的一条。
 // - 准入靠票据：控制面（login / gate）经可信通道把 RUdpTicket 发给客户端，服务端用 IssueTicket / AddTicket 登记；
 //   客户端握手时出示，一次有效。没登记的来源发什么都建不起会话。
 // - 默认一个 socket、一个 loop；reuse_port 开启后，同端口在 group 每个 loop 各建一个 socket，内核按四元组分流。

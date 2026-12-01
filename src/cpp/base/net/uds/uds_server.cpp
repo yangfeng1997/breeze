@@ -23,8 +23,8 @@ UdsServer::UdsServer(EventLoopGroup& group,
                      const UdsEndpoint& endpoint,
                      UdsServerOptions options,
                      IConnectionHandler& handler,
-                     const IFrameCodecFactory& factory)
-    : StreamServer(group, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, factory)
+                     FrameCodecFactory factory)
+    : StreamServer(group, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, std::move(factory))
 {
 }
 
@@ -32,9 +32,9 @@ UdsServer::UdsServer(EventLoop& base,
                      const UdsEndpoint& endpoint,
                      UdsServerOptions options,
                      IConnectionHandler& handler,
-                     const IFrameCodecFactory& factory,
+                     FrameCodecFactory factory,
                      EventLoopGroup* workers)
-    : StreamServer(base, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, factory, workers)
+    : StreamServer(base, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, std::move(factory), workers)
 {
 }
 

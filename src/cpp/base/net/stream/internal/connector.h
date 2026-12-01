@@ -24,13 +24,13 @@ class Connector final
 {
 public:
     // handle 是 StreamClient 持有的原子句柄（0 = 无连接）：IO 线程在连接 / 断开时写，任意线程的 StreamClient::Send 读。
-    // handler 与 factory 只持引用。
+    // handler 只持引用；factory 按值持有。
     Connector(EventLoop& loop,
               Endpoint endpoint,
               StreamClientOptions options,
               const ReconnectPolicy& policy,
               IConnectionHandler& handler,
-              const IFrameCodecFactory& factory,
+              FrameCodecFactory factory,
               std::atomic<std::uint64_t>& handle);
     ~Connector();
 
@@ -114,7 +114,7 @@ private:
     const std::chrono::milliseconds connect_timeout_;
     ConnectFailedCallback on_connect_failed_;
     IConnectionHandler& user_handler_;
-    const IFrameCodecFactory& factory_;
+    const FrameCodecFactory factory_;
     std::atomic<std::uint64_t>& handle_;
     Forwarder forwarder_;
     Backoff backoff_;

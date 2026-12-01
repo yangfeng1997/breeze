@@ -62,7 +62,7 @@ class StreamConnection : public IConnection
 public:
     // 在 loop 的连接表里占一个槽并建出连接（归 loop 持有，回收时销毁），调用方随后调 Establish()。
     // 调用方须在 loop 线程上，且已 table().TryReserve() 成功；
-    // codec 由调用方（在本 loop 线程上）从 IFrameCodecFactory 创建。
+    // codec 由调用方（在本 loop 线程上）从 FrameCodecFactory 创建。
     // 选哪个子类：有层，或 codec 要改写出站 payload（traits().encodes_payload）→ LayeredStreamConnection；否则
     // PlainStreamConnection（明文快路径）。
     static StreamConnection* Create(EventLoop& loop,

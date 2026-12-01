@@ -50,14 +50,14 @@ public:
                  const Endpoint& endpoint,
                  StreamServerOptions options,
                  IConnectionHandler& handler,
-                 const IFrameCodecFactory& factory);
+                 FrameCodecFactory factory);
     // muduo 式：acceptor 在 base loop 上（跑在用户自己的线程里，要求 driven_by_caller），Start 可以在 Run 之前调用；
     // workers 非空：新连接分发到 workers 的 loop 上，空：连接也留在 base 上（muduo 的 setThreadNum(0)）。停机用 EventLoop::Shutdown。
     StreamServer(EventLoop& base,
                  const Endpoint& endpoint,
                  StreamServerOptions options,
                  IConnectionHandler& handler,
-                 const IFrameCodecFactory& factory,
+                 FrameCodecFactory factory,
                  EventLoopGroup* workers = nullptr);
     ~StreamServer() override; // TcpServer / UdsServer 经基类指针销毁
 

@@ -161,7 +161,7 @@ private:
 class AppModule final : public Module
 {
 public:
-    AppModule(App& a, Biz& biz, std::string busid, const IFrameCodecFactory& f)
+    AppModule(App& a, Biz& biz, std::string busid, FrameCodecFactory f)
         : Module(a)
         , biz_(biz)
         , busid_(std::move(busid))
@@ -186,7 +186,7 @@ public:
 private:
     Biz& biz_;
     std::string busid_;
-    const IFrameCodecFactory& f_;
+    FrameCodecFactory f_;
 };
 
 // Run 的线程同时完成主循环与停机，保证 SPSC 消费者不变。

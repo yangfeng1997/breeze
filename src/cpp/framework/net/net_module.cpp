@@ -224,9 +224,6 @@ std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint
     // 端点里的路径优先于选项里的。
     WsServerOptions wo = options_.ws_server;
     wo.path = parsed->ws_path;
-    auto factory = std::make_unique<WsServerCodecFactory>(std::move(wo));
-    IFrameCodecFactory& f = *factory;
-    codec_factories_.push_back(std::move(factory));
     if (parsed->tls)
     {
         if (!options.tls)
@@ -238,12 +235,12 @@ std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint
                     "net: 端点 '{}' 是 wss://，但没有 TLS 服务端上下文（net.tls.cert_chain_file / private_key_file）",
                     endpoint));
     }
-    return AddServer(parsed->base.ToString(), handler, f, std::move(options));
+    return AddServer(parsed->base.ToString(), handler, WsServerCodecFactory(std::move(wo)), std::move(options));
 }
 
 std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
-                                                       const IFrameCodecFactory& factory)
+                                                       FrameCodecFactory factory)
 {
     StreamServerOptions so;
     so.connection = options_.connection;
@@ -253,7 +250,7 @@ std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint
 
 std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
-                                                       const IFrameCodecFactory& factory,
+                                                       FrameCodecFactory factory,
                                                        StreamServerOptions options)
 {
     if (auto r = CheckPhase("AddServer"); !r)
@@ -297,7 +294,7 @@ std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint
 INetServer* NetModule::MakeStreamServer(const std::optional<TcpEndpoint>& tcp,
                                         const std::optional<UdsEndpoint>& uds,
                                         IConnectionHandler& handler,
-                                        const IFrameCodecFactory& factory,
+                                        FrameCodecFactory factory,
                                         StreamServerOptions options,
                                         bool base_only)
 {
@@ -355,9 +352,6 @@ std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint
         wo.host = parsed->base.IsIPv6() ? "[" + parsed->base.address() + "]:" + std::to_string(parsed->base.port())
                                         : parsed->base.address() + ":" + std::to_string(parsed->base.port());
     }
-    auto factory = std::make_unique<WsClientCodecFactory>(std::move(wo));
-    IFrameCodecFactory& f = *factory;
-    codec_factories_.push_back(std::move(factory));
     if (parsed->tls)
     {
         if (!options.tls)
@@ -367,12 +361,12 @@ std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint
                 Errc::Module,
                 fmt::format("net: 端点 '{}' 是 wss://，但没有 TLS 客户端上下文（net.tls.server_name）", endpoint));
     }
-    return AddClient(parsed->base.ToString(), handler, f, std::move(options), policy);
+    return AddClient(parsed->base.ToString(), handler, WsClientCodecFactory(std::move(wo)), std::move(options), policy);
 }
 
 std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
-                                                       const IFrameCodecFactory& factory)
+                                                       FrameCodecFactory factory)
 {
     StreamClientOptions co;
     co.connection = options_.connection;
@@ -382,7 +376,7 @@ std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint
 
 std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
-                                                       const IFrameCodecFactory& factory,
+                                                       FrameCodecFactory factory,
                                                        StreamClientOptions options,
                                                        ReconnectPolicy policy)
 {
@@ -416,7 +410,7 @@ std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint
 INetClient* NetModule::MakeStreamClient(const std::optional<TcpEndpoint>& tcp,
                                         const std::optional<UdsEndpoint>& uds,
                                         IConnectionHandler& handler,
-                                        const IFrameCodecFactory& factory,
+                                        FrameCodecFactory factory,
                                         StreamClientOptions options,
                                         ReconnectPolicy policy)
 {
@@ -446,7 +440,7 @@ INetClient* NetModule::MakeStreamClient(const std::optional<TcpEndpoint>& tcp,
 
 std::expected<agent::AgentClient*, Error> NetModule::AddAgentClient(std::string_view busid,
                                                                     IMainLoopHandler& handler,
-                                                                    const IFrameCodecFactory& factory)
+                                                                    FrameCodecFactory factory)
 {
     agent::AgentClientOptions o;
     o.busid = std::string(busid);
@@ -454,7 +448,7 @@ std::expected<agent::AgentClient*, Error> NetModule::AddAgentClient(std::string_
     o.tx_capacity = options_.agent.ring_capacity;
     o.rx_capacity = options_.agent.ring_capacity;
     o.connection = options_.connection;
-    o.codec = &factory;
+    o.codec = std::move(factory);
     return AddAgentClient(options_.agent.endpoint, handler, std::move(o));
 }
 
@@ -513,7 +507,7 @@ std::expected<agent::AgentServer*, Error> NetModule::AddAgentServer(std::string_
 
 std::expected<INetServer*, Error> NetModule::AddIoServer(std::string_view endpoint,
                                                          IConnectionHandler& handler,
-                                                         const IFrameCodecFactory& factory)
+                                                         FrameCodecFactory factory)
 {
     if (auto r = CheckPhase("AddIoServer"); !r)
         return std::unexpected(r.error());
@@ -541,7 +535,7 @@ std::expected<INetServer*, Error> NetModule::AddIoServer(std::string_view endpoi
 
 std::expected<INetClient*, Error> NetModule::AddIoClient(std::string_view endpoint,
                                                          IConnectionHandler& handler,
-                                                         const IFrameCodecFactory& factory,
+                                                         FrameCodecFactory factory,
                                                          ReconnectPolicy policy)
 {
     if (auto r = CheckPhase("AddIoClient"); !r)

@@ -398,14 +398,14 @@ int RunAgent(const Args& a)
     return 0;
 }
 
-AgentClientOptions ClientOptions(const Args& a, NodeId node, const IFrameCodecFactory& codec)
+AgentClientOptions ClientOptions(const Args& a, NodeId node, const FrameCodecFactory& codec)
 {
     AgentClientOptions o;
     o.busid = std::to_string(node);
     const std::string t = a.Get("transport", "shm");
     o.transport = t == "uds" ? shm::wire::Transport::kUdsOnly : shm::wire::Transport::kShmRequired;
     o.connection = BenchConnection();
-    o.codec = &codec;
+    o.codec = codec;
     o.reconnect = ReconnectPolicy{20ms, 200ms, 2.0, 0.0};
     return o;
 }

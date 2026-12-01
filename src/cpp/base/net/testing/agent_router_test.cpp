@@ -58,7 +58,7 @@ struct AgentEnv
         CHECK(group.Start() == 0);
         ShmUdsDataPath path;
         path.handler = &router;
-        path.factory = &codec;
+        path.factory = codec;
         server = std::make_unique<ShmChannelServer>(GroupAccess::LoopAt(group, 0), ep, std::move(so), router, path);
         CHECK(server->Start() == 0);
     }
@@ -615,7 +615,7 @@ void TestInflightMarkedWhileForwarding()
     const Endpoint ep = dir.Unix("agent.sock");
     ShmUdsDataPath path;
     path.handler = &router;
-    path.factory = &codec;
+    path.factory = codec;
     ShmChannelServer server(GroupAccess::LoopAt(group, 0), ep, Ret(), router, path);
     CHECK(server.Start() == 0);
     {

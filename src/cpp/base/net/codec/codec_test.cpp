@@ -257,8 +257,8 @@ void TestStatelessCodecTraitsAreDefaults()
 void TestFactoryCreatesIndependentInstances()
 {
     const LengthPrefixCodecFactory factory(32);
-    const auto a = factory.Create();
-    const auto b = factory.Create();
+    const auto a = factory();
+    const auto b = factory();
     CHECK(a && b && a.get() != b.get());
 
     // 一个实例的半包状态不影响另一个（各自配各自的缓冲）

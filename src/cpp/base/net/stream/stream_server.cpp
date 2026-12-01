@@ -17,12 +17,12 @@ namespace breeze
 
 struct StreamServer::Impl
 {
-    Impl(LoopSource s, Endpoint ep, StreamServerOptions o, IConnectionHandler& h, const IFrameCodecFactory& f)
+    Impl(LoopSource s, Endpoint ep, StreamServerOptions o, IConnectionHandler& h, FrameCodecFactory f)
         : src(s)
         , endpoint(std::move(ep))
         , options(std::move(o))
         , handler(h)
-        , factory(f)
+        , factory(std::move(f))
     {
     }
 
@@ -30,7 +30,7 @@ struct StreamServer::Impl
     Endpoint endpoint;
     StreamServerOptions options;
     IConnectionHandler& handler;
-    const IFrameCodecFactory& factory;
+    const FrameCodecFactory factory;
 
     EventLoop* loop = nullptr; // Acceptor 所在的 loop，Start 时选定
     std::unique_ptr<Acceptor> acceptor;
@@ -124,7 +124,7 @@ void StreamServer::Impl::OnAccept(UniqueFd fd, std::optional<Endpoint> peer)
                 { Adopt(target, std::move(fd), std::move(info)); });
 }
 
-// 在目标 loop 的线程上建连接。codec 也在这里创建：IFrameCodecFactory::Create 本来就要求线程安全。
+// 在目标 loop 的线程上建连接。codec 也在这里创建：FrameCodecFactory 本来就要求线程安全。
 void StreamServer::Impl::Adopt(EventLoop& target, UniqueFd fd, PeerInfo info)
 {
     if (!target.accepting())
@@ -136,7 +136,7 @@ void StreamServer::Impl::Adopt(EventLoop& target, UniqueFd fd, PeerInfo info)
                                                    std::move(fd),
                                                    std::move(info),
                                                    handler,
-                                                   factory.Create(),
+                                                   factory(),
                                                    options.connection,
                                                    {.layer = options.tls.get(), .role = LayerRole::Server});
     if (c->Establish())
@@ -149,9 +149,9 @@ StreamServer::StreamServer(EventLoopGroup& group,
                            const Endpoint& endpoint,
                            StreamServerOptions options,
                            IConnectionHandler& handler,
-                           const IFrameCodecFactory& factory)
+                           FrameCodecFactory factory)
     : endpoint_(endpoint)
-    , impl_(std::make_shared<Impl>(LoopSource::Of(group), endpoint, std::move(options), handler, factory))
+    , impl_(std::make_shared<Impl>(LoopSource::Of(group), endpoint, std::move(options), handler, std::move(factory)))
 {
 }
 
@@ -159,10 +159,10 @@ StreamServer::StreamServer(EventLoop& base,
                            const Endpoint& endpoint,
                            StreamServerOptions options,
                            IConnectionHandler& handler,
-                           const IFrameCodecFactory& factory,
+                           FrameCodecFactory factory,
                            EventLoopGroup* workers)
     : endpoint_(endpoint)
-    , impl_(std::make_shared<Impl>(LoopSource::Of(base, workers), endpoint, std::move(options), handler, factory))
+    , impl_(std::make_shared<Impl>(LoopSource::Of(base, workers), endpoint, std::move(options), handler, std::move(factory)))
 {
 }
 

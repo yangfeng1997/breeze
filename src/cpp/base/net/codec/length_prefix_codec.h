@@ -27,7 +27,8 @@ private:
     std::size_t max_frame_;
 };
 
-class LengthPrefixCodecFactory final : public IFrameCodecFactory
+// 可以直接当 FrameCodecFactory 用。
+class LengthPrefixCodecFactory
 {
 public:
     explicit LengthPrefixCodecFactory(std::size_t max_frame = LengthPrefixCodec::kDefaultMaxFrame)
@@ -35,7 +36,7 @@ public:
     {
     }
 
-    std::unique_ptr<IFrameCodec> Create() const override { return std::make_unique<LengthPrefixCodec>(max_frame_); }
+    std::unique_ptr<IFrameCodec> operator()() const { return std::make_unique<LengthPrefixCodec>(max_frame_); }
 
 private:
     std::size_t max_frame_;

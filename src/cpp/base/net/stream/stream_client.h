@@ -57,7 +57,7 @@ public:
                  StreamClientOptions options,
                  ReconnectPolicy policy,
                  IConnectionHandler& handler,
-                 const IFrameCodecFactory& factory);
+                 FrameCodecFactory factory);
     // TcpClient / UdsClient 经基类指针销毁。从别的线程销毁：同步停，等被关掉的连接把 OnClosed 回调完才返回；
     // 在 loop 线程的回调里销毁：交给 loop 推迟销毁（不等自己）。
     ~StreamClient() override;

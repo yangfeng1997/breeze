@@ -116,7 +116,7 @@ private:
     bool done_ = false;
 };
 
-class HelloCodecFactory final : public IFrameCodecFactory
+class HelloCodecFactory
 {
 public:
     HelloCodecFactory(bool server, HelloMode mode)
@@ -124,7 +124,7 @@ public:
         , mode_(mode)
     {
     }
-    std::unique_ptr<IFrameCodec> Create() const override { return std::make_unique<HelloCodec>(server_, mode_); }
+    std::unique_ptr<IFrameCodec> operator()() const { return std::make_unique<HelloCodec>(server_, mode_); }
 
 private:
     bool server_;

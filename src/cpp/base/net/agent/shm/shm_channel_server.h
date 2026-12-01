@@ -162,11 +162,11 @@ public:
 // StreamConnection 当数据通道（帧由 factory 创建的 IFrameCodec 切），消息经 handler 的 OnMessage 到达。
 // 业务回调里 `IConnection::GetContext<UdsPeerContext>()` 取到这条连接的身份（busid / SO_PEERCRED）。
 // 没有提供 handler / factory 时，仅 UDS 的 Hello 回 Reject(ENOTSUP)，ShmPreferred 在共享内存给不了时回 Reject。
-// handler 与 factory 只持引用，要比这些连接活得久（同 StreamServer 的约定）。
+// handler 只持引用，要比这些连接活得久（同 StreamServer 的约定）；factory 按值持有。
 struct ShmUdsDataPath
 {
     IConnectionHandler* handler = nullptr;
-    const IFrameCodecFactory* factory = nullptr;
+    FrameCodecFactory factory; // 空 = 不提供仅 UDS 的数据通道
     ConnectionOptions connection;
 };
 

@@ -1,8 +1,8 @@
 // WebSocket（RFC 6455）的分帧编解码：交给 TcpServer / TcpClient 的 codec 工厂即得到 ws://；再叠 TLS 层即是 wss://。
 // 设计见 docs/网络库设计.md（WebSocket 一节）。
 //
-//   TcpServer: opts.codec = std::make_shared<WsServerCodecFactory>(WsServerOptions{...})
-//   TcpClient: opts.codec = std::make_shared<WsClientCodecFactory>(WsClientOptions{...})
+//   TcpServer server(group, endpoint, opts, handler, WsServerCodecFactory(WsServerOptions{...}));
+//   TcpClient client(loop, peer, opts, policy, handler, WsClientCodecFactory(WsClientOptions{...}));
 //
 // 握手（HTTP 升级）是 codec 自己的"握手来源"：OnConnected 要等升级完成才回调，握手超时、失败统计、重连退避都由连接层负责
 // （ConnectionOptions::handshake_timeout、NetStats::handshake_failed）。IConnectionHandler::OnMessage 拿到的是一条完整的
@@ -30,13 +30,12 @@ namespace ws
 struct CodecShared; // 一个端点上全部连接共享的、不可变的配置（ws_codec.cpp）
 }
 
-// Create 线程安全（只读共享配置）。on_upgrade 会被多个 IO 线程并发调用，见 WsUpgradeCallback。
-class WsServerCodecFactory final : public IFrameCodecFactory
+// FrameCodecFactory：operator() 线程安全（只读共享配置），拷贝共享同一份配置。on_upgrade 会被多个 IO 线程并发调用，见 WsUpgradeCallback。
+class WsServerCodecFactory
 {
 public:
     explicit WsServerCodecFactory(WsServerOptions opts = {});
-    ~WsServerCodecFactory() override;
-    std::unique_ptr<IFrameCodec> Create() const override;
+    std::unique_ptr<IFrameCodec> operator()() const;
 
 private:
     std::shared_ptr<const ws::CodecShared> shared_;
@@ -44,12 +43,11 @@ private:
 
 // 选项里的 host / path / origin / 子协议会原样写进升级请求：含控制字符（可注入头）或 path 不以 '/' 开头会被拒绝，
 // 工厂记一条错误日志，此后每条连接在握手期失败。
-class WsClientCodecFactory final : public IFrameCodecFactory
+class WsClientCodecFactory
 {
 public:
     explicit WsClientCodecFactory(WsClientOptions opts = {});
-    ~WsClientCodecFactory() override;
-    std::unique_ptr<IFrameCodec> Create() const override;
+    std::unique_ptr<IFrameCodec> operator()() const;
 
 private:
     std::shared_ptr<const ws::CodecShared> shared_;

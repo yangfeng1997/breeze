@@ -28,8 +28,8 @@ struct AgentServerOptions
 {
     ShmServerOptions shm;       // 共享内存通道的配额、保留、超时（allow_shm 在里面）
     ConnectionOptions connection; // 仅 UDS 的对端的连接选项
-    // 仅 UDS 的数据通道的帧格式：不给就用 LengthPrefixCodec，payload 上限 max_frame。App 那边（AgentClientOptions::codec）要一致。
-    const IFrameCodecFactory* codec = nullptr;
+    // 仅 UDS 的数据通道的帧格式：不给（空）就用 LengthPrefixCodec，payload 上限 max_frame。App 那边（AgentClientOptions::codec）要一致。
+    FrameCodecFactory codec;
     std::size_t max_frame = 1 << 20;
     AgentRouterOptions router;
 };
@@ -50,9 +50,6 @@ public:
     ShmServerStats shm_stats() const noexcept { return server_.stats(); }
 
 private:
-    LengthPrefixCodecFactory default_codec_;
-    const IFrameCodecFactory* codec_;
-    ConnectionOptions connection_;
     AgentRouter router_;
     ShmChannelServer server_;
 };

@@ -66,8 +66,8 @@ struct AgentClientOptions
     ConnectFailedCallback on_connect_failed;
     // 每次读 Rx 环最多交给业务几条（用完让出，别的连接不被饿死）。
     std::size_t rx_budget = 64;
-    // 仅 UDS（含退化）时数据通道的帧格式，必须与 Agent 那边的 ShmUdsDataPath 一致；不给就用 LengthPrefixCodec（默认上限）。
-    const IFrameCodecFactory* codec = nullptr;
+    // 仅 UDS（含退化）时数据通道的帧格式，必须与 Agent 那边的 ShmUdsDataPath 一致；不给（空）就用 LengthPrefixCodec（默认上限）。
+    FrameCodecFactory codec;
 };
 
 // 各计数是某一时刻的快照，任意线程可读。

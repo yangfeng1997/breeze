@@ -51,7 +51,7 @@ Connector::Connector(EventLoop& loop,
                      StreamClientOptions options,
                      const ReconnectPolicy& policy,
                      IConnectionHandler& handler,
-                     const IFrameCodecFactory& factory,
+                     FrameCodecFactory factory,
                      std::atomic<std::uint64_t>& handle)
     : loop_(loop)
     , channel_(Channel::Of<Connector, &Connector::OnEvents>(this))
@@ -62,7 +62,7 @@ Connector::Connector(EventLoop& loop,
     , connect_timeout_(options.connect_timeout)
     , on_connect_failed_(std::move(options.on_connect_failed))
     , user_handler_(handler)
-    , factory_(factory)
+    , factory_(std::move(factory))
     , handle_(handle)
     , forwarder_(*this, handler)
     , backoff_(policy, Seed(this))
@@ -222,7 +222,7 @@ void Connector::OnSocketConnected(UniqueFd fd)
                                                    std::move(fd),
                                                    std::move(info),
                                                    forwarder_,
-                                                   factory_.Create(),
+                                                   factory_(),
                                                    conn_options_,
                                                    {.layer = tls_.get(), .role = LayerRole::Client});
     // 句柄、Connected、退避重置都等握手完成（OnEstablished，在 OnConnected 之前）才做；没有握手的连接就在下面的 Establish 里。

@@ -575,16 +575,17 @@ public:
 
     Endpoint Start(const Endpoint& ep, int cpu) override
     {
+        FrameCodecFactory factory;
         if (ws_)
         {
             WsServerOptions wo;
             wo.message_type = WsMessageType::Binary;
             wo.max_message_bytes = 1 << 20;
-            ws_factory_ = std::make_unique<WsServerCodecFactory>(std::move(wo));
+            factory = WsServerCodecFactory(std::move(wo));
         }
         else
         {
-            lp_factory_ = std::make_unique<LengthPrefixCodecFactory>(1024 * 1024);
+            factory = LengthPrefixCodecFactory(1024 * 1024);
         }
         if (tls_)
         {
@@ -597,8 +598,7 @@ public:
         StreamServerOptions so;
         so.connection.high_water_mark = 64u << 20;
         so.tls = tls_ctx_;
-        const IFrameCodecFactory& factory = ws_ ? static_cast<const IFrameCodecFactory&>(*ws_factory_) : *lp_factory_;
-        server_ = std::make_unique<StreamServer>(*group_, ep, std::move(so), *handler_, factory);
+        server_ = std::make_unique<StreamServer>(*group_, ep, std::move(so), *handler_, std::move(factory));
         REQUIRE(group_->Start() == 0);
         REQUIRE(server_->Start() == 0);
         // IO 线程的 pthread 句柄：绑核与读它的 CPU 时间要用（EventLoop 不暴露句柄，从 loop 线程里取）。
@@ -630,8 +630,6 @@ private:
     bool ws_;
     std::shared_ptr<const IStreamLayerFactory> tls_ctx_;
     std::unique_ptr<PongHandler> handler_;
-    std::unique_ptr<LengthPrefixCodecFactory> lp_factory_;
-    std::unique_ptr<WsServerCodecFactory> ws_factory_;
     std::unique_ptr<EventLoopGroup> group_;
     std::unique_ptr<StreamServer> server_;
     pthread_t thread_{};
@@ -1327,16 +1325,17 @@ public:
     void Connect() override
     {
         PinTo(cpu_);
+        FrameCodecFactory factory;
         if (ws_)
         {
             WsClientOptions wo;
             wo.message_type = WsMessageType::Binary;
             wo.max_message_bytes = 1 << 20;
-            ws_factory_ = std::make_unique<WsClientCodecFactory>(std::move(wo));
+            factory = WsClientCodecFactory(std::move(wo));
         }
         else
         {
-            lp_factory_ = std::make_unique<LengthPrefixCodecFactory>(1024 * 1024);
+            factory = LengthPrefixCodecFactory(1024 * 1024);
         }
         if (tls_)
         {
@@ -1346,7 +1345,6 @@ public:
         }
         group_ = std::make_unique<EventLoopGroup>(EventLoopGroupOptions{1, g_table_slots});
         REQUIRE(group_->Start() == 0);
-        const IFrameCodecFactory& factory = ws_ ? static_cast<const IFrameCodecFactory&>(*ws_factory_) : *lp_factory_;
         clients_.reserve(static_cast<std::size_t>(nconns_));
         handlers_.reserve(static_cast<std::size_t>(nconns_));
         handles_.assign(static_cast<std::size_t>(nconns_), ConnectionHandle{});
@@ -1495,8 +1493,6 @@ private:
     bool tls_;
     bool ws_;
     std::shared_ptr<const IStreamLayerFactory> tls_ctx_;
-    std::unique_ptr<LengthPrefixCodecFactory> lp_factory_;
-    std::unique_ptr<WsClientCodecFactory> ws_factory_;
     std::unique_ptr<EventLoopGroup> group_;
     std::vector<std::unique_ptr<Handler>> handlers_;
     std::vector<std::unique_ptr<StreamClient>> clients_; // 在 group_ 之后声明：先销毁

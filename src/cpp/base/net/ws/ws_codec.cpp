@@ -491,9 +491,7 @@ WsServerCodecFactory::WsServerCodecFactory(WsServerOptions opts)
     shared_ = std::move(s);
 }
 
-WsServerCodecFactory::~WsServerCodecFactory() = default;
-
-std::unique_ptr<IFrameCodec> WsServerCodecFactory::Create() const { return std::make_unique<WsCodec>(shared_); }
+std::unique_ptr<IFrameCodec> WsServerCodecFactory::operator()() const { return std::make_unique<WsCodec>(shared_); }
 
 WsClientCodecFactory::WsClientCodecFactory(WsClientOptions opts)
 {
@@ -511,8 +509,6 @@ WsClientCodecFactory::WsClientCodecFactory(WsClientOptions opts)
     shared_ = std::move(s);
 }
 
-WsClientCodecFactory::~WsClientCodecFactory() = default;
-
-std::unique_ptr<IFrameCodec> WsClientCodecFactory::Create() const { return std::make_unique<WsCodec>(shared_); }
+std::unique_ptr<IFrameCodec> WsClientCodecFactory::operator()() const { return std::make_unique<WsCodec>(shared_); }
 
 } // namespace breeze

@@ -86,7 +86,7 @@ HandshakeOutcome RunHandshake(bool client, const std::string& text, std::uint64_
     co.max_header_bytes = 1024;
     const WsServerCodecFactory sf(so);
     const WsClientCodecFactory cf(co);
-    WsPeer p(client ? static_cast<const IFrameCodecFactory&>(cf) : sf);
+    WsPeer p(client ? FrameCodecFactory(cf) : FrameCodecFactory(sf));
     if (client)
         p.host.sent.clear(); // 请求带随机 key
     if (whole)
