@@ -16,7 +16,7 @@
 namespace breeze
 {
 
-struct StreamListener::Impl
+struct StreamListener::Impl : std::enable_shared_from_this<Impl>
 {
     Impl(LoopSource s, Endpoint ep, StreamServerOptions o, IConnectionHandler& h, FrameCodecFactory f)
         : src(s)
@@ -37,6 +37,9 @@ struct StreamListener::Impl
     std::unique_ptr<Acceptor> acceptor;
     EventLoop::HookId hook = 0;
     bool stopped = false; // 只在 loop 线程访问：Stop 先于 Attach 到达时（跨线程投递的顺序不保证），Attach 不再登记
+    // 析构开始：已经 accept、但还在别的 loop 队列里排着的 Adopt 任务到了之后直接丢弃（关掉 fd、不回调 handler）。
+    // 与 stopped 不同，Stop() 不设它——Stop 只停 accept，已 accept 的连接照常建起来。任意线程写、worker 线程读。
+    std::atomic<bool> dropping{false};
 
     // 过载时每秒可能有成千上万条连接被拒，日志限频（只在 accept 所在线程访问）。
     EventLoop::Clock::time_point last_reject_log{};
@@ -121,16 +124,17 @@ void StreamListener::Impl::OnAccept(UniqueFd fd, std::optional<Endpoint> peer)
         Adopt(target, std::move(fd), std::move(info));
         return;
     }
-    target.Post([this, &target, fd = std::move(fd), info = std::move(info)]() mutable
-                { Adopt(target, std::move(fd), std::move(info)); });
+    // 任务持有一份 Impl：析构之后任务还在目标 loop 的队列里时，对象不销毁（裸 this 在这里是 use-after-free）。
+    target.Post([self = shared_from_this(), &target, fd = std::move(fd), info = std::move(info)]() mutable
+                { self->Adopt(target, std::move(fd), std::move(info)); });
 }
 
 // 在目标 loop 的线程上建连接。codec 也在这里创建：FrameCodecFactory 本来就要求线程安全。
 void StreamListener::Impl::Adopt(EventLoop& target, UniqueFd fd, PeerInfo info)
 {
-    if (!target.accepting())
+    if (dropping.load(std::memory_order_acquire) || !target.accepting())
     {
-        target.table().Unreserve(); // 正在停机：丢掉，不产生回调
+        target.table().Unreserve(); // 正在停机、或服务端已经在销毁：丢掉，不产生回调
         return;
     }
     StreamConnection* c = StreamConnection::Create(target,
@@ -168,16 +172,26 @@ StreamListener::~StreamListener()
     {
         // 在 loop 线程的回调里销毁：不能等自己，也不能当场销毁——Acceptor 的 Channel 可能还在本轮 Dispatch 的就绪列表里。
         // 交给 loop 推迟销毁（Envoy 的 deferredDelete、Folly 的 DelayedDestruction 同一思路）；最后一份引用在那个任务里释放。
+        m.dropping.store(true, std::memory_order_release);
         loop->Post([impl = std::move(impl_)] { impl->StopOnLoop(); });
         return;
     }
-    // 其他线程：同步停。返回之后不会再有这个服务端的 accept，监听端口随之释放。
+    // 其他线程：同步停。返回之后不会再有这个服务端的 accept，监听端口随之释放，也不会再有回调进 handler。
+    m.dropping.store(true, std::memory_order_release);
     (void)loop->CallSync(
         [&m]
         {
             m.StopOnLoop();
             return 0;
         });
+    // 栅栏：accept 在控制 loop 上，连接却可能已经投给别的 IO loop。对这些 loop 各同步一次：此前投给它们的 Adopt 任务
+    // 要么已经执行完，要么这时才执行（看到 dropping 就丢弃），所以返回之后不会再有回调进 handler。
+    for (std::size_t i = 0; i < m.src.IoLoopCount(); ++i)
+    {
+        EventLoop& io = m.src.IoLoopAt(i);
+        if (&io != loop)
+            (void)io.CallSync([] { return 0; });
+    }
 }
 
 int StreamListener::Start()

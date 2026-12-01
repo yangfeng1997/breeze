@@ -441,6 +441,39 @@ void TestOptionsReachConnections()
     }
 }
 
+// ---- 析构与跨 loop 分发 ----
+
+// 析构返回之后不会再有回调进 handler：accept 在控制 loop 上，连接投给别的 IO loop 的 Adopt 任务可能还在它的队列里，
+// 它既不能碰已销毁的对象（use-after-free，tsan 在 uds_server_test 里抓到过），也不能在析构返回后再建连接、回调 handler。
+void TestNoCallbacksAfterDestructionWithPendingAdopts()
+{
+    const LeakCheck leak;
+    EventRecorder rec;
+    LengthPrefixCodecFactory factory(kMaxFrame);
+    StartedGroup group({3, 64});
+    std::atomic<bool> destroyed{false};
+    std::atomic<int> late{0};
+    rec.on_connected = [&](IConnection&)
+    {
+        if (destroyed.load())
+            ++late;
+    };
+    for (int round = 0; round < 100; ++round)
+    {
+        destroyed = false;
+        {
+            StreamListener server(group.LoopAt(0), LoopbackAnyPort(), {}, rec, factory, &group);
+            CHECK(server.Start() == 0);
+            std::vector<std::unique_ptr<TestClient>> clients;
+            for (int i = 0; i < 6; ++i)
+                clients.push_back(std::make_unique<TestClient>(server.endpoint()));
+        } // 析构，此时还有 accept 过但没落地的连接
+        destroyed = true;
+        std::this_thread::sleep_for(2ms); // 残留任务这时才会执行
+        CHECK(late.load() == 0);
+    }
+}
+
 // ---- 统计 ----
 
 // UDP 是数据报端点，字节流的服务端不收它：Start 返回 EPROTONOSUPPORT，不会悄悄建一个 TCP 监听
@@ -551,6 +584,7 @@ int main()
     TestStopBeforeStartIsNoop();
     TestDestructorReleasesPort();
     TestDestroyServerInsideCallback();
+    TestNoCallbacksAfterDestructionWithPendingAdopts();
     TestOptionsReachConnections();
     TestDatagramEndpointIsRejected();
     TestStatsAddUp();
