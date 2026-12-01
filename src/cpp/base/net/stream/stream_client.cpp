@@ -125,7 +125,7 @@ int StreamClient::Start()
     {
         if (m.options.connect_timeout.count() <= 0 || !m.policy.Valid())
             return EINVAL;
-        m.loop = &m.src.PickControlLoop();
+        m.loop = &m.src.ControlLoop();
         m.connector = std::make_unique<Connector>(
             *m.loop, endpoint_, std::move(m.options), m.policy, m.handler, std::move(m.factory), m.handle);
     }

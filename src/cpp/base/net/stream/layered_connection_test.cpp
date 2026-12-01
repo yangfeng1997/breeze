@@ -53,10 +53,9 @@ struct LServer
         : layer(std::make_shared<FakeLayerFactory>(mode, fail_after))
         , codec(codec_factory ? std::move(codec_factory) : FrameCodecFactory(LengthPrefixCodecFactory(kMaxFrame)))
         , group({1, 64})
-        , server(group, *Endpoint::Tcp("127.0.0.1", 0), Options(layer, handshake_timeout), rec, codec)
+        , server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), Options(layer, handshake_timeout), rec, codec, &group)
     {
         rec.on_message = Echo;
-        CHECK(group.Start() == 0);
         CHECK(server.Start() == 0);
     }
     static StreamServerOptions Options(std::shared_ptr<FakeLayerFactory> l, std::chrono::milliseconds handshake_timeout)
@@ -73,7 +72,7 @@ struct LServer
     EventRecorder rec;
     std::shared_ptr<FakeLayerFactory> layer;
     FrameCodecFactory codec;
-    EventLoopGroup group;
+    StartedGroup group;
     StreamServer server;
 };
 
@@ -315,10 +314,10 @@ void TestGracefulCloseFlushesPayloadAndLayerShutdownBytes()
     };
     EventRecorder rec;
     LengthPrefixCodecFactory codec(kMaxFrame);
-    EventLoopGroup group({1, 64});
+    StartedGroup group({1, 64});
     StreamServerOptions options;
     options.tls = std::make_shared<GrowingFactory>();
-    StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), std::move(options), rec, codec);
+    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), std::move(options), rec, codec, &group);
     rec.on_message = [](IConnection& c, std::string_view)
     {
         std::string source(20000, 'a');
@@ -326,7 +325,6 @@ void TestGracefulCloseFlushesPayloadAndLayerShutdownBytes()
         std::fill(source.begin(), source.end(), 'x');
         c.CloseGracefully(5s);
     };
-    CHECK(group.Start() == 0);
     CHECK(server.Start() == 0);
     {
         TestClient c(server.endpoint());
@@ -661,9 +659,8 @@ void TestEncodesPayloadUsesIdentityLayerAndLeavesOriginalAlone()
     const LeakCheck leak;
     EventRecorder rec;
     MaskCodecFactory codec;
-    EventLoopGroup group({1, 64});
-    StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), {}, rec, codec);
-    CHECK(group.Start() == 0);
+    StartedGroup group({1, 64});
+    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, rec, codec, &group);
     CHECK(server.Start() == 0);
     std::atomic<int> original_state{0}; // 0 = 回调还没检查完，1 = 原件没被动，2 = 原件被改了
     rec.on_message = [&](IConnection& c, std::string_view sv)
@@ -712,7 +709,7 @@ void TestLayerOnUdsIsRejected()
     {
         StreamServerOptions so;
         so.tls = layer;
-        StreamServer server(group, dir.Unix("s.sock"), std::move(so), rec, codec);
+        StreamServer server(group.LoopAt(0), dir.Unix("s.sock"), std::move(so), rec, codec, &group);
         CHECK(server.Start() == EPROTONOSUPPORT);
     }
     {

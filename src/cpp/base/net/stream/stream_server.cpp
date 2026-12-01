@@ -60,7 +60,7 @@ void StreamServer::Impl::AttachOnLoop()
         acceptor->Stop();
         return;
     }
-    // 停机时 loop 自己停掉 accept：group 不认识 StreamServer，只认钩子。
+    // 停机时 loop 自己停掉 accept：loop / group 不认识 StreamServer，只认钩子。
     hook = loop->AddShutdownHook([this] { StopOnLoop(); });
 }
 
@@ -147,16 +147,6 @@ void StreamServer::Impl::Adopt(EventLoop& target, UniqueFd fd, PeerInfo info)
         LoopStats::Bump(target.stats().rejected_resource); // epoll 登记失败：Establish 已记日志，只关了这一条
 }
 
-StreamServer::StreamServer(EventLoopGroup& group,
-                           const Endpoint& endpoint,
-                           StreamServerOptions options,
-                           IConnectionHandler& handler,
-                           FrameCodecFactory factory)
-    : endpoint_(endpoint)
-    , impl_(std::make_shared<Impl>(LoopSource::Of(group), endpoint, std::move(options), handler, std::move(factory)))
-{
-}
-
 StreamServer::StreamServer(EventLoop& base,
                            const Endpoint& endpoint,
                            StreamServerOptions options,
@@ -200,13 +190,13 @@ int StreamServer::Start()
     if (!m.src.Running())
     {
         if (m.src.Stopping())
-            return ESHUTDOWN; // group / loop 正在 / 已经停机
-        LOG_FATAL("StreamServer::Start 之前必须已 EventLoopGroup::Start() 成功 endpoint={}", m.endpoint.ToString());
+            return ESHUTDOWN; // loop / workers 正在 / 已经停机
+        LOG_FATAL("StreamServer::Start 之前 workers（EventLoopGroup）必须已 Start() 成功 endpoint={}", m.endpoint.ToString());
     }
     if (m.acceptor)
         LOG_FATAL("StreamServer 重复 Start endpoint={}", m.endpoint.ToString());
 
-    m.loop = &m.src.PickControlLoop();
+    m.loop = &m.src.ControlLoop();
     m.acceptor = std::make_unique<Acceptor>(*m.loop,
                                             m.endpoint,
                                             [&m](UniqueFd fd, std::optional<Endpoint> peer)

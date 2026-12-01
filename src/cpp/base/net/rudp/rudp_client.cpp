@@ -412,7 +412,7 @@ int RUdpClient::Start()
         m.options.hello_interval.count() <= 0 || m.options.ping_interval.count() < 0)
         return EINVAL;
     if (m.loop == nullptr)
-        m.loop = &m.src.PickControlLoop();
+        m.loop = &m.src.ControlLoop();
     m.loop->Post(
         [&m, t]
         {

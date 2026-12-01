@@ -19,15 +19,6 @@ StreamServerOptions ToStreamOptions(UdsServerOptions&& o)
 
 } // namespace
 
-UdsServer::UdsServer(EventLoopGroup& group,
-                     const UdsEndpoint& endpoint,
-                     UdsServerOptions options,
-                     IConnectionHandler& handler,
-                     FrameCodecFactory factory)
-    : StreamServer(group, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, std::move(factory))
-{
-}
-
 UdsServer::UdsServer(EventLoop& base,
                      const UdsEndpoint& endpoint,
                      UdsServerOptions options,

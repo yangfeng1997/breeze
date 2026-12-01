@@ -598,7 +598,7 @@ public:
         StreamServerOptions so;
         so.connection.high_water_mark = 64u << 20;
         so.tls = tls_ctx_;
-        server_ = std::make_unique<StreamServer>(*group_, ep, std::move(so), *handler_, std::move(factory));
+        server_ = std::make_unique<StreamServer>(group_->LoopAt(0), ep, std::move(so), *handler_, std::move(factory), group_.get());
         REQUIRE(group_->Start() == 0);
         REQUIRE(server_->Start() == 0);
         // IO 线程的 pthread 句柄：绑核与读它的 CPU 时间要用（EventLoop 不暴露句柄，从 loop 线程里取）。
@@ -1004,7 +1004,7 @@ public:
         so.reuse_port = reuse_port_;
         so.rudp.flush_on_send = flush_on_send_;
         so.max_pending_tickets = 1u << 18; // 10 万会话时要一次签发 10 万张票据，超过默认的 65536
-        server_ = std::make_unique<RUdpServer>(*group_, *RUdpEndpoint::From(ep), std::move(so), handler_);
+        server_ = std::make_unique<RUdpServer>(group_->LoopAt(0), *RUdpEndpoint::From(ep), std::move(so), handler_, group_.get());
         REQUIRE(server_->Start() == 0);
         io_threads_native_ = PinLoops(GroupLoops(*group_), cpu);
         return server_->endpoint();
@@ -2061,7 +2061,7 @@ int Storm(const BenchOptions& o)
     EventLoopGroup group({static_cast<std::uint32_t>(g_io_threads), 65536});
     StreamServerOptions so;
     so.backlog = 4096;
-    StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), std::move(so), handler, factory);
+    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), std::move(so), handler, factory, &group);
     REQUIRE(group.Start() == 0);
     REQUIRE(server.Start() == 0);
     const std::uint16_t port = server.endpoint().port();

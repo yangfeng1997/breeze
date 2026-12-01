@@ -21,15 +21,6 @@ StreamServerOptions ToStreamOptions(TcpServerOptions&& o)
 
 } // namespace
 
-TcpServer::TcpServer(EventLoopGroup& group,
-                     const TcpEndpoint& endpoint,
-                     TcpServerOptions options,
-                     IConnectionHandler& handler,
-                     FrameCodecFactory factory)
-    : StreamServer(group, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, std::move(factory))
-{
-}
-
 TcpServer::TcpServer(EventLoop& base,
                      const TcpEndpoint& endpoint,
                      TcpServerOptions options,

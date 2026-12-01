@@ -936,7 +936,7 @@ void TestRemoteLink()
     LengthPrefixCodecFactory link_codec(1 << 20);
     const auto listen_ep = TcpEndpoint::From(*Endpoint::Tcp("127.0.0.1", 0));
     CHECK(listen_ep.has_value());
-    TcpServer server(a2.group, *listen_ep, TcpServerOptions{}, link2, link_codec);
+    TcpServer server(a2.group.LoopAt(0), *listen_ep, TcpServerOptions{}, link2, link_codec, &a2.group);
     CHECK(server.Start() == 0);
     const auto actual = TcpEndpoint::From(server.endpoint());
     CHECK(actual.has_value());

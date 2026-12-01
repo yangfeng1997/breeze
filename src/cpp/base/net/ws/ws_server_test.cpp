@@ -47,10 +47,9 @@ struct WsServer
                       std::uint32_t max_connections = 64)
         : factory(std::move(wo))
         , group({1, max_connections})
-        , server(group, *Endpoint::Tcp("127.0.0.1", 0), ServerOptions(handshake_timeout, std::move(layer)), rec, factory)
+        , server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), ServerOptions(handshake_timeout, std::move(layer)), rec, factory, &group)
     {
         rec.on_message = Echo;
-        CHECK(group.Start() == 0);
         CHECK(server.Start() == 0);
     }
     NetStats stats() const { return group.GetStats(); }
@@ -60,7 +59,7 @@ struct WsServer
     // 成员顺序：handler 与 factory 要比 group 活得久（group 析构时还会回调它们）。
     EventRecorder rec;
     WsServerCodecFactory factory;
-    EventLoopGroup group;
+    StartedGroup group;
     StreamServer server;
 };
 

@@ -36,10 +36,10 @@ constexpr std::size_t kMaxFrame = 1 << 20;
 static_assert(std::is_base_of_v<StreamServer, UdsServer> && std::is_base_of_v<StreamClient, UdsClient>);
 template <typename Server, typename Ep, typename Opts>
 inline constexpr bool kServerCtor =
-    std::is_constructible_v<Server, EventLoopGroup&, const Ep&, Opts, IConnectionHandler&, FrameCodecFactory>;
+    std::is_constructible_v<Server, EventLoop&, const Ep&, Opts, IConnectionHandler&, FrameCodecFactory>;
 template <typename Client, typename Ep, typename Opts>
 inline constexpr bool kClientCtor = std::is_constructible_v<Client,
-                                                            EventLoopGroup&,
+                                                            EventLoop&,
                                                             const Ep&,
                                                             Opts,
                                                             ReconnectPolicy,
@@ -75,15 +75,14 @@ struct Fixture
     Fixture(const UdsEndpoint& ep, UdsServerOptions so = {})
         : factory(kMaxFrame)
         , group({2, 64})
-        , server(group, ep, std::move(so), srv, factory)
+        , server(group.LoopAt(0), ep, std::move(so), srv, factory, &group)
     {
         srv.on_message = Echo;
-        CHECK(group.Start() == 0);
         CHECK(server.Start() == 0);
     }
     EventRecorder srv;
     LengthPrefixCodecFactory factory;
-    EventLoopGroup group;
+    StartedGroup group;
     UdsServer server;
 };
 
@@ -254,7 +253,7 @@ void TestStaleSocketFileAndRegularFile()
     LengthPrefixCodecFactory factory(kMaxFrame);
     EventLoopGroup group({1, 8});
     CHECK(group.Start() == 0);
-    UdsServer s(group, plain, {}, rec, factory);
+    UdsServer s(group.LoopAt(0), plain, {}, rec, factory, &group);
     CHECK(s.Start() == EADDRINUSE);
     CHECK(::lstat(plain.address().c_str(), &st) == 0 && S_ISREG(st.st_mode)); // 文件原封不动
 }

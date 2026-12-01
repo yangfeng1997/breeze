@@ -27,12 +27,7 @@ struct TcpServerOptions
 class TcpServer final : public StreamServer
 {
 public:
-    TcpServer(EventLoopGroup& group,
-              const TcpEndpoint& endpoint,
-              TcpServerOptions options,
-              IConnectionHandler& handler,
-              FrameCodecFactory factory);
-    // muduo 式：acceptor 在 base loop 上（见 StreamServer）；workers 非空时新连接分发过去，空则连接也留在 base 上。
+    // acceptor 在 base loop 上（见 StreamServer）；workers 非空时新连接分发过去，空则连接也留在 base 上。
     TcpServer(EventLoop& base,
               const TcpEndpoint& endpoint,
               TcpServerOptions options,

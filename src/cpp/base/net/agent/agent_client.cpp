@@ -880,7 +880,7 @@ int AgentClient::Start()
     {
         const std::lock_guard lk(m.pick_mu);
         if (m.loop == nullptr)
-            m.loop = &m.src.PickControlLoop();
+            m.loop = &m.src.ControlLoop();
     }
     m.loop->Post([&m] { m.StartOnLoop(); });
     return 0;

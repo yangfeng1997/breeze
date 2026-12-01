@@ -47,7 +47,7 @@ struct Env
         : group(go)
     {
         CHECK(group.Start() == 0);
-        server = std::make_unique<RUdpServer>(group, RUdpLoopback(), std::move(so), srv);
+        server = std::make_unique<RUdpServer>(group.LoopAt(0), RUdpLoopback(), std::move(so), srv, &group);
         CHECK(server->Start() == 0);
     }
     ~Env()
@@ -600,7 +600,7 @@ void TestServerRestartFailsFast()
     proxy.SetRules({.blackhole = true}); // 旧服务端关闭时发的 Close 被吞掉，客户端不知道
     env.server.reset();
     EventRecorder dummy;
-    env.server = std::make_unique<RUdpServer>(env.group, RUdpLoopback(port), RUdpServerOptions{}, dummy);
+    env.server = std::make_unique<RUdpServer>(env.group.LoopAt(0), RUdpLoopback(port), RUdpServerOptions{}, dummy, &env.group);
     CHECK(env.server->Start() == 0);
     CHECK(cli.closed_count() == 0);
     proxy.SetRules({});
@@ -619,7 +619,7 @@ void TestShutdownWithLiveTraffic()
         CHECK(group.Start() == 0);
         EventRecorder srv, cli;
         srv.on_message = [](IConnection& c, std::string_view sv) { Echo(c, sv); };
-        RUdpServer server(group, RUdpLoopback(), RUdpServerOptions{}, srv);
+        RUdpServer server(group.LoopAt(0), RUdpLoopback(), RUdpServerOptions{}, srv, &group);
         CHECK(server.Start() == 0);
         std::vector<std::unique_ptr<RUdpClient>> clients;
         for (int i = 0; i < 8; ++i)
@@ -734,9 +734,9 @@ void TestSharesGroupWithTcp()
     tcp_srv.on_message = [](IConnection& c, std::string_view sv) { Echo(c, sv); };
     rudp_srv.on_message = [](IConnection& c, std::string_view sv) { Echo(c, "R:" + std::string(sv)); };
     LengthPrefixCodecFactory factory(1 << 20);
-    TcpServer tcp(group, *TcpEndpoint::Make("127.0.0.1", 0), TcpServerOptions{}, tcp_srv, factory);
+    TcpServer tcp(group.LoopAt(0), *TcpEndpoint::Make("127.0.0.1", 0), TcpServerOptions{}, tcp_srv, factory, &group);
     CHECK(tcp.Start() == 0);
-    RUdpServer rudp(group, RUdpLoopback(), RUdpServerOptions{}, rudp_srv);
+    RUdpServer rudp(group.LoopAt(0), RUdpLoopback(), RUdpServerOptions{}, rudp_srv, &group);
     CHECK(rudp.Start() == 0);
 
     TestClient tc(tcp.endpoint());

@@ -53,10 +53,9 @@ struct Server
     explicit Server(Mode mode, std::chrono::milliseconds handshake_timeout = 5s)
         : factory(true, mode)
         , group({1, 64})
-        , server(group, *Endpoint::Tcp("127.0.0.1", 0), ServerOptions(handshake_timeout), rec, factory)
+        , server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), ServerOptions(handshake_timeout), rec, factory, &group)
     {
         rec.on_message = Echo;
-        CHECK(group.Start() == 0);
         CHECK(server.Start() == 0);
     }
     NetStats stats() const { return group.GetStats(); }
@@ -64,7 +63,7 @@ struct Server
 
     EventRecorder rec;
     HelloCodecFactory factory;
-    EventLoopGroup group;
+    StartedGroup group;
     StreamServer server;
 };
 

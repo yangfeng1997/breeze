@@ -478,15 +478,6 @@ void RUdpServer::Impl::Shard::TickAll()
 
 // ---- 对外 ----
 
-RUdpServer::RUdpServer(EventLoopGroup& group,
-                       const RUdpEndpoint& endpoint,
-                       RUdpServerOptions options,
-                       IConnectionHandler& handler)
-    : endpoint_(endpoint.endpoint())
-    , impl_(std::make_unique<Impl>(LoopSource::Of(group), endpoint.endpoint(), std::move(options), handler))
-{
-}
-
 RUdpServer::RUdpServer(EventLoop& base,
                        const RUdpEndpoint& endpoint,
                        RUdpServerOptions options,
@@ -501,7 +492,7 @@ RUdpServer::~RUdpServer()
 {
     Impl& m = *impl_;
     if (m.shards.empty() || !m.src.Running())
-        return; // 没 Start 过；或 group 已 Shutdown：会话早已回收，停机钩子也处理过了
+        return; // 没 Start 过；或 loop 已 Shutdown：会话早已回收，停机钩子也处理过了
     m.accepting.store(false, std::memory_order_release);
     // 每个 loop 都先同步停收、关会话；排空前 Shard 不能销毁（连接的 Owner、定时器都指向它）。
     for (const auto& shard : m.shards)
@@ -532,7 +523,7 @@ int RUdpServer::Start()
     {
         if (m.src.Stopping())
             return ESHUTDOWN;
-        LOG_FATAL("RUdpServer::Start 之前必须已 EventLoopGroup::Start() 成功 endpoint={}", m.endpoint.ToString());
+        LOG_FATAL("RUdpServer::Start 之前 workers（EventLoopGroup）必须已 Start() 成功 endpoint={}", m.endpoint.ToString());
     }
     if (!m.shards.empty())
         LOG_FATAL("RUdpServer 重复 Start endpoint={}", m.endpoint.ToString());

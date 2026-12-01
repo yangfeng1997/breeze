@@ -45,14 +45,13 @@ struct Fixture
     explicit Fixture(const Endpoint& ep, std::uint32_t loops = 2, StreamServerOptions so = BigWater())
         : factory(kMaxFrame)
         , group({loops, 256})
-        , server(group, ep, std::move(so), rec, factory)
+        , server(group.LoopAt(0), ep, std::move(so), rec, factory, &group)
     {
-        CHECK(group.Start() == 0);
         CHECK(server.Start() == 0);
     }
     EventRecorder rec;
     LengthPrefixCodecFactory factory;
-    EventLoopGroup group;
+    StartedGroup group;
     StreamServer server;
 };
 
@@ -219,9 +218,8 @@ void TestDestructorDoesNotDrain()
     LengthPrefixCodecFactory factory(kMaxFrame);
     std::unique_ptr<TestClient> c;
     {
-        EventLoopGroup group({2, 16});
-        StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), {}, rec, factory);
-        CHECK(group.Start() == 0);
+        StartedGroup group({2, 16});
+        StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, rec, factory, &group);
         CHECK(server.Start() == 0);
         c = std::make_unique<TestClient>(server.endpoint());
         rec.WaitConnected(0);
@@ -286,9 +284,8 @@ void TestServerAndClientInOneGroupShutDownTogether()
     srv_rec.on_message = Echo;
     EventRecorder cli_rec;
     LengthPrefixCodecFactory factory(kMaxFrame);
-    EventLoopGroup group({2, 64});
-    StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), BigWater(), srv_rec, factory);
-    CHECK(group.Start() == 0);
+    StartedGroup group({2, 64});
+    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), BigWater(), srv_rec, factory, &group);
     CHECK(server.Start() == 0);
     StreamClient client(group.LoopAt(0), server.endpoint(), {}, ReconnectPolicy{20ms, 100ms, 2.0, 0.0}, cli_rec, factory);
     CHECK(client.Start() == 0);
@@ -389,7 +386,7 @@ void TestStartAfterShutdownReturnsEshutdown()
     LengthPrefixCodecFactory factory(kMaxFrame);
     EventLoopGroup group({1, 8});
     CHECK(group.Start() == 0);
-    StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), {}, rec, factory);
+    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, rec, factory, &group);
     StreamClient client(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 1), {}, ReconnectPolicy{}, rec, factory);
     CHECK(!group.stopping());
     group.Shutdown(100ms);

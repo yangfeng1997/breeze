@@ -1,7 +1,7 @@
 // WebSocket（RFC 6455）的分帧编解码：交给 TcpServer / TcpClient 的 codec 工厂即得到 ws://；再叠 TLS 层即是 wss://。
 // 设计见 docs/网络库设计.md（WebSocket 一节）。
 //
-//   TcpServer server(group, endpoint, opts, handler, WsServerCodecFactory(WsServerOptions{...}));
+//   TcpServer server(base, endpoint, opts, handler, WsServerCodecFactory(WsServerOptions{...}), &workers);
 //   TcpClient client(loop, peer, opts, policy, handler, WsClientCodecFactory(WsClientOptions{...}));
 //
 // 握手（HTTP 升级）是 codec 自己的"握手来源"：OnConnected 要等升级完成才回调，握手超时、失败统计、重连退避都由连接层负责

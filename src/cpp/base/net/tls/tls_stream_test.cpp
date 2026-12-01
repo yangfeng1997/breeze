@@ -55,10 +55,9 @@ struct TlsServer
                        std::chrono::milliseconds idle_timeout = 0ms,
                        std::uint32_t io_threads = 1)
         : group({io_threads, 4096})
-        , server(group, *Endpoint::Tcp("127.0.0.1", 0), Options(std::move(tls), handshake_timeout, idle_timeout), rec, codec)
+        , server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), Options(std::move(tls), handshake_timeout, idle_timeout), rec, codec, &group)
     {
         rec.on_message = Echo;
-        CHECK(group.Start() == 0);
         CHECK(server.Start() == 0);
     }
     static StreamServerOptions Options(std::shared_ptr<const IStreamLayerFactory> tls,
@@ -78,7 +77,7 @@ struct TlsServer
 
     EventRecorder rec;
     LengthPrefixCodecFactory codec{kMaxFrame};
-    EventLoopGroup group;
+    StartedGroup group;
     StreamServer server;
 };
 
@@ -194,9 +193,9 @@ void TestTlsClientToPlainServerFails()
     // 明文服务端（没有配 tls）：把 ClientHello 当成 LengthPrefix 帧，长度字段超限 → 关闭
     EventRecorder srec;
     LengthPrefixCodecFactory codec{kMaxFrame};
-    EventLoopGroup sgroup({1, 64});
-    StreamServer server(sgroup, *Endpoint::Tcp("127.0.0.1", 0), {}, srec, codec);
-    CHECK(sgroup.Start() == 0 && server.Start() == 0);
+    StartedGroup sgroup({1, 64});
+    StreamServer server(sgroup.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, srec, codec, &sgroup);
+    CHECK(server.Start() == 0);
 
     TlsClientSide cs;
     std::mutex mu;

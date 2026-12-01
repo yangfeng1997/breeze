@@ -22,12 +22,7 @@ struct UdsServerOptions
 class UdsServer final : public StreamServer
 {
 public:
-    UdsServer(EventLoopGroup& group,
-              const UdsEndpoint& endpoint,
-              UdsServerOptions options,
-              IConnectionHandler& handler,
-              FrameCodecFactory factory);
-    // muduo 式：acceptor 在 base loop 上（见 StreamServer）；workers 非空时新连接分发过去，空则连接也留在 base 上。
+    // acceptor 在 base loop 上（见 StreamServer）；workers 非空时新连接分发过去，空则连接也留在 base 上。
     UdsServer(EventLoop& base,
               const UdsEndpoint& endpoint,
               UdsServerOptions options,

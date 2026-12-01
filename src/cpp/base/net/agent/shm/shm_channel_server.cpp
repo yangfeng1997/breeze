@@ -1359,7 +1359,7 @@ int ShmChannelServer::Start()
     if (m.acceptor)
         LOG_FATAL("ShmChannelServer 重复 Start endpoint={}", m.endpoint.ToString());
 
-    m.loop = &m.src.PickControlLoop();
+    m.loop = &m.src.ControlLoop();
     m.acceptor = std::make_unique<Acceptor>(*m.loop,
                                             m.endpoint,
                                             [&m](UniqueFd fd, std::optional<Endpoint> peer)

@@ -37,16 +37,15 @@ struct Fixture
     explicit Fixture(StreamServerOptions so = BigWater())
         : factory(kMaxFrame)
         , group({1, 64})
-        , server(group, *Endpoint::Tcp("127.0.0.1", 0), std::move(so), rec, factory)
+        , server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), std::move(so), rec, factory, &group)
     {
-        CHECK(group.Start() == 0);
         CHECK(server.Start() == 0);
     }
     std::uint64_t Paused() { return group.GetStats().paused_connections; }
 
     EventRecorder rec;
     LengthPrefixCodecFactory factory;
-    EventLoopGroup group;
+    StartedGroup group;
     StreamServer server;
 };
 

@@ -7,8 +7,8 @@
 // 断线 fail-fast：连接断开立即 OnClosed，随后按 ReconnectPolicy 重连（无限重试）；未连通时 Send 立即返回
 // Closed，不暗中缓冲。
 //
-// 生命周期同 StreamServer：handler 与 factory 只持引用，须比 EventLoopGroup::Shutdown 活得久；
-// StreamClient 对象自己也须覆盖到 Shutdown 返回之后。析构时若 group 仍在运行，会先同步停掉（保险，不是用法）。
+// 生命周期同 StreamServer：handler 只持引用，须比 loop 的 Shutdown 活得久，factory 按值持有；
+// StreamClient 对象自己也须覆盖到 Shutdown 返回之后。析构时若 loop 仍在运行，会先同步停掉（保险，不是用法）。
 
 #pragma once
 
@@ -65,11 +65,11 @@ public:
     StreamClient(const StreamClient&) = delete;
     StreamClient& operator=(const StreamClient&) = delete;
 
-    // 任意线程；group 必须已 Start（否则是编程错误，LOG_FATAL）。投递到所属 loop 串行处理，所以先 Stop 再 Start
+    // 任意线程。投递到所属 loop 串行处理，所以先 Stop 再 Start
     // 的顺序有保证， 先 Stop 再 Start 也不会并存两条连接（旧连接的 OnClosed 先于新连接的 OnConnected）。
     // 只返回参数类错误：选项不合法 EINVAL（connect_timeout ≤ 0、ReconnectPolicy::Valid() 为假）、
     // 端点是 UDP（数据报）返回 EPROTONOSUPPORT；
-    // 连接建立失败走 on_connect_failed。group 正在 / 已经停机返回 ESHUTDOWN（回调里 Start()
+    // 连接建立失败走 on_connect_failed。loop 正在 / 已经停机返回 ESHUTDOWN（回调里 Start()
     // 恰好撞上停机时不会让进程中止）。
     [[nodiscard]] int Start() override;
 

@@ -78,16 +78,15 @@ struct EchoServer
     explicit EchoServer(const Endpoint& ep, bool echo = true, std::uint32_t loops = 1)
         : factory(kMaxFrame)
         , group({loops, 64})
-        , server(group, ep, {}, rec, factory)
+        , server(group.LoopAt(0), ep, {}, rec, factory, &group)
     {
         if (echo)
             rec.on_message = Echo;
-        CHECK(group.Start() == 0);
         CHECK(server.Start() == 0);
     }
     EventRecorder rec;
     LengthPrefixCodecFactory factory;
-    EventLoopGroup group;
+    StartedGroup group;
     StreamServer server;
 };
 

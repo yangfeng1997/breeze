@@ -35,10 +35,10 @@ static_assert(std::is_base_of_v<StreamServer, TcpServer> && std::is_base_of_v<St
 static_assert(std::has_virtual_destructor_v<StreamServer> && std::has_virtual_destructor_v<StreamClient>);
 template <typename Server, typename Ep, typename Opts>
 inline constexpr bool kServerCtor =
-    std::is_constructible_v<Server, EventLoopGroup&, const Ep&, Opts, IConnectionHandler&, FrameCodecFactory>;
+    std::is_constructible_v<Server, EventLoop&, const Ep&, Opts, IConnectionHandler&, FrameCodecFactory>;
 template <typename Client, typename Ep, typename Opts>
 inline constexpr bool kClientCtor = std::is_constructible_v<Client,
-                                                            EventLoopGroup&,
+                                                            EventLoop&,
                                                             const Ep&,
                                                             Opts,
                                                             ReconnectPolicy,
@@ -67,15 +67,14 @@ struct Fixture
     explicit Fixture(TcpServerOptions so = {})
         : factory(kMaxFrame)
         , group({2, 64})
-        , server(group, *TcpEndpoint::Make("127.0.0.1", 0), std::move(so), srv, factory)
+        , server(group.LoopAt(0), *TcpEndpoint::Make("127.0.0.1", 0), std::move(so), srv, factory, &group)
     {
         srv.on_message = Echo;
-        CHECK(group.Start() == 0);
         CHECK(server.Start() == 0);
     }
     EventRecorder srv;
     LengthPrefixCodecFactory factory;
-    EventLoopGroup group;
+    StartedGroup group;
     TcpServer server;
 };
 
@@ -269,7 +268,7 @@ void TestBindInUse()
 {
     const LeakCheck leak;
     Fixture f;
-    TcpServer second(f.group, f.server.local_endpoint(), {}, f.srv, f.factory);
+    TcpServer second(f.group.LoopAt(0), f.server.local_endpoint(), {}, f.srv, f.factory, &f.group);
     CHECK(second.Start() == EADDRINUSE);
 }
 

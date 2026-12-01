@@ -101,9 +101,8 @@ struct Fixture
         , executor(app, lim)
         , factory(kMaxFrame)
         , group(go)
-        , server(group, *Endpoint::Tcp("127.0.0.1", 0), BigWater(), executor.Wrap(handler), factory)
+        , server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), BigWater(), executor.Wrap(handler), factory, &group)
     {
-        CHECK(group.Start() == 0);
         CHECK(server.Start() == 0);
     }
 
@@ -128,7 +127,7 @@ struct Fixture
     MainLoopExecutor executor;
     Recorder handler;
     LengthPrefixCodecFactory factory;
-    EventLoopGroup group;
+    StartedGroup group;
     StreamServer server;
 };
 
@@ -481,9 +480,8 @@ void TestStaleResumeDoesNotDisableBackpressure()
     Recorder handler;
     Gate gate(executor.Wrap(handler), /*block_at=*/9);
     LengthPrefixCodecFactory factory(kMaxFrame);
-    EventLoopGroup group({1, 8});
-    StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), BigWater(), gate, factory);
-    CHECK(group.Start() == 0);
+    StartedGroup group({1, 8});
+    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), BigWater(), gate, factory, &group);
     CHECK(server.Start() == 0);
 
     TestClient c(server.endpoint());
@@ -537,9 +535,8 @@ void TestDestroyWithPendingEvents()
         App app("exec-test");
         MainLoopExecutor executor(app);
         LengthPrefixCodecFactory factory(kMaxFrame);
-        EventLoopGroup group({2, 64});
-        StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), BigWater(), executor.Wrap(*handler), factory);
-        CHECK(group.Start() == 0);
+        StartedGroup group({2, 64});
+        StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), BigWater(), executor.Wrap(*handler), factory, &group);
         CHECK(server.Start() == 0);
         TestClient c(server.endpoint());
         for (int i = 0; i < 50; ++i)

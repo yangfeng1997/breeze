@@ -73,7 +73,7 @@ struct Fixture
         : group(go)
     {
         CHECK(group.Start() == 0);
-        server = std::make_unique<RUdpServer>(group, RUdpLoopback(), std::move(o), rec);
+        server = std::make_unique<RUdpServer>(group.LoopAt(0), RUdpLoopback(), std::move(o), rec, &group);
         CHECK(server->Start() == 0);
     }
     ~Fixture()
@@ -161,7 +161,7 @@ void TestDefaultUsesSingleLoop()
     CHECK(loops.size() == 1);
     RUdpServerOptions reuse;
     reuse.reuse_port = true;
-    RUdpServer other(f.group, f.server->local_endpoint(), std::move(reuse), f.rec);
+    RUdpServer other(f.group.LoopAt(0), f.server->local_endpoint(), std::move(reuse), f.rec, &f.group);
     CHECK(other.Start() == EADDRINUSE);
 }
 
@@ -318,7 +318,7 @@ void TestReusePortPartialStartRollback()
     fillers.pop_back();
     RUdpServerOptions o;
     o.reuse_port = true;
-    RUdpServer server(group, *RUdpEndpoint::From(ep), std::move(o), rec);
+    RUdpServer server(group.LoopAt(0), *RUdpEndpoint::From(ep), std::move(o), rec, &group);
     const int rc = server.Start();
     CHECK(::setrlimit(RLIMIT_NOFILE, &original) == 0);
     CHECK(rc == EMFILE);
@@ -757,7 +757,7 @@ void CheckStopWithoutSessionsReleasesPort(bool reuse_port)
     EventLoopGroup g2;
     CHECK(g2.Start() == 0);
     EventRecorder rec2;
-    RUdpServer never_started(g2, RUdpLoopback(), RUdpServerOptions{}, rec2);
+    RUdpServer never_started(g2.LoopAt(0), RUdpLoopback(), RUdpServerOptions{}, rec2, &g2);
     never_started.Stop(); // 空操作
     g2.Shutdown(1s);
 }
@@ -776,19 +776,19 @@ void TestStartErrors()
     {
         RUdpServerOptions bad;
         bad.rudp.mtu = 100; // 低于下限
-        RUdpServer s(group, RUdpLoopback(), std::move(bad), rec);
+        RUdpServer s(group.LoopAt(0), RUdpLoopback(), std::move(bad), rec, &group);
         CHECK(s.Start() == EINVAL);
     }
     {
         RUdpServerOptions bad;
         bad.rudp.max_message_size = rudp::MaxMessageForMtu(1400) + 1;
-        RUdpServer s(group, RUdpLoopback(), std::move(bad), rec);
+        RUdpServer s(group.LoopAt(0), RUdpLoopback(), std::move(bad), rec, &group);
         CHECK(s.Start() == EINVAL);
     }
-    RUdpServer first(group, RUdpLoopback(), RUdpServerOptions{}, rec);
+    RUdpServer first(group.LoopAt(0), RUdpLoopback(), RUdpServerOptions{}, rec, &group);
     CHECK(first.Start() == 0);
     {
-        RUdpServer second(group, *RUdpEndpoint::From(first.endpoint()), RUdpServerOptions{}, rec);
+        RUdpServer second(group.LoopAt(0), *RUdpEndpoint::From(first.endpoint()), RUdpServerOptions{}, rec, &group);
         CHECK(second.Start() == EADDRINUSE);
     }
     // 失败的启动不影响第一个
@@ -797,7 +797,7 @@ void TestStartErrors()
     raw.SendTo(first.endpoint(), rudp::EncodeHello(t->conv, t->token).view());
     CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
     group.Shutdown(2s);
-    RUdpServer after(group, RUdpLoopback(), RUdpServerOptions{}, rec);
+    RUdpServer after(group.LoopAt(0), RUdpLoopback(), RUdpServerOptions{}, rec, &group);
     CHECK(after.Start() == ESHUTDOWN);
 }
 
@@ -806,7 +806,7 @@ void TestEndpointBeforeAndAfterStart()
     EventLoopGroup group(EventLoopGroupOptions{1, 64});
     CHECK(group.Start() == 0);
     EventRecorder rec;
-    RUdpServer s(group, RUdpLoopback(0), RUdpServerOptions{}, rec);
+    RUdpServer s(group.LoopAt(0), RUdpLoopback(0), RUdpServerOptions{}, rec, &group);
     CHECK(s.endpoint().port() == 0 && s.local_endpoint().port() == 0);
     CHECK(s.Start() == 0);
     CHECK(s.endpoint().port() != 0 && s.endpoint().kind() == Endpoint::Kind::Udp);
@@ -826,7 +826,7 @@ void CheckDestructorWithLiveSessions(bool reuse_port)
     {
         RUdpServerOptions o;
         o.reuse_port = reuse_port;
-        RUdpServer server(group, RUdpLoopback(), std::move(o), rec);
+        RUdpServer server(group.LoopAt(0), RUdpLoopback(), std::move(o), rec, &group);
         CHECK(server.Start() == 0);
         for (int i = 0; i < 5; ++i)
         {
@@ -870,7 +870,7 @@ void CheckGroupShutdownClosesSessions(bool reuse_port)
     EventRecorder rec;
     RUdpServerOptions o;
     o.reuse_port = reuse_port;
-    RUdpServer server(group, RUdpLoopback(), std::move(o), rec);
+    RUdpServer server(group.LoopAt(0), RUdpLoopback(), std::move(o), rec, &group);
     CHECK(server.Start() == 0);
     std::vector<std::unique_ptr<RawUdp>> sources;
     std::set<std::uint32_t> loops;

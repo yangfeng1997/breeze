@@ -32,6 +32,7 @@
 #include "base/net/connection/connection_interface.h"
 #include "base/net/endpoint/endpoint.h"
 #include "base/net/loop/event_loop.h"
+#include "base/net/loop/event_loop_group.h"
 #include "base/net/stream/internal/stream_socket.h"
 
 #define CHECK(...)                                                                                                     \
@@ -451,6 +452,17 @@ private:
     UniqueFd fd_;
     Buffer buf_;
     LengthPrefixCodec codec_{16 * 1024 * 1024};
+};
+
+// 构造时就已经 Start 的 EventLoopGroup：夹具把它声明在服务端成员前面，服务端构造时 group.LoopAt(0) 才有 loop 可取。
+class StartedGroup : public EventLoopGroup
+{
+public:
+    explicit StartedGroup(EventLoopGroupOptions options)
+        : EventLoopGroup(options)
+    {
+        CHECK(Start() == 0);
+    }
 };
 
 // 模块工厂在 App 线程里创建模块、测试线程随后读指针：指针本身要原子发布（否则 TSan 报竞争）。

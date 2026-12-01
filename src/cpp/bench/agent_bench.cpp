@@ -440,7 +440,7 @@ int RunUdsEcho(const Args& a)
         Die("EventLoopGroup 启动失败");
     UdsServerOptions o;
     o.connection = BenchConnection();
-    UdsServer server(group, *ep, std::move(o), handler, codec);
+    UdsServer server(group.LoopAt(0), *ep, std::move(o), handler, codec, &group);
     if (const int e = server.Start(); e != 0)
         Die(std::string("UdsServer 启动失败: ") + std::strerror(e));
     std::printf("READY\n");
