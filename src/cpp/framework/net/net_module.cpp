@@ -200,7 +200,7 @@ std::expected<void, Error> NetModule::CheckPhase(std::string_view what) const
     return {};
 }
 
-std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint, IMainLoopHandler& handler)
+std::expected<IServer*, Error> NetModule::AddServer(std::string_view endpoint, IMainLoopHandler& handler)
 {
     StreamServerOptions so;
     so.connection = options_.connection;
@@ -208,7 +208,7 @@ std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint
     return AddServer(endpoint, handler, std::move(so));
 }
 
-std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint,
+std::expected<IServer*, Error> NetModule::AddServer(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
                                                        StreamServerOptions options)
 {
@@ -238,7 +238,7 @@ std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint
     return AddServer(parsed->base.ToString(), handler, WsServerCodecFactory(std::move(wo)), std::move(options));
 }
 
-std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint,
+std::expected<IServer*, Error> NetModule::AddServer(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
                                                        FrameCodecFactory factory)
 {
@@ -248,7 +248,7 @@ std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint
     return AddServer(endpoint, handler, factory, std::move(so));
 }
 
-std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint,
+std::expected<IServer*, Error> NetModule::AddServer(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
                                                        FrameCodecFactory factory,
                                                        StreamServerOptions options)
@@ -282,7 +282,7 @@ std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint
         auto s = AddRUdpServer(*udp, handler, std::move(o));
         if (!s)
             return std::unexpected(s.error());
-        return static_cast<INetServer*>(*s); // factory 与 options.tcp / backlog 对 rudp 没有意义，丢掉
+        return static_cast<IServer*>(*s); // factory 与 options.tcp / backlog 对 rudp 没有意义，丢掉
     }
     const auto tcp = TcpEndpoint::From(ep);
     const auto uds = tcp ? std::optional<UdsEndpoint>{} : UdsEndpoint::From(ep);
@@ -291,7 +291,7 @@ std::expected<INetServer*, Error> NetModule::AddServer(std::string_view endpoint
     return MakeStreamServer(tcp, uds, executor_.Wrap(handler), factory, std::move(options));
 }
 
-INetServer* NetModule::MakeStreamServer(const std::optional<TcpEndpoint>& tcp,
+IServer* NetModule::MakeStreamServer(const std::optional<TcpEndpoint>& tcp,
                                         const std::optional<UdsEndpoint>& uds,
                                         IConnectionHandler& handler,
                                         FrameCodecFactory factory,
@@ -321,7 +321,7 @@ INetServer* NetModule::MakeStreamServer(const std::optional<TcpEndpoint>& tcp,
     return servers_.back().get();
 }
 
-std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint,
+std::expected<IClient*, Error> NetModule::AddClient(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
                                                        ReconnectPolicy policy)
 {
@@ -331,7 +331,7 @@ std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint
     return AddClient(endpoint, handler, std::move(co), policy);
 }
 
-std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint,
+std::expected<IClient*, Error> NetModule::AddClient(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
                                                        StreamClientOptions options,
                                                        ReconnectPolicy policy)
@@ -364,7 +364,7 @@ std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint
     return AddClient(parsed->base.ToString(), handler, WsClientCodecFactory(std::move(wo)), std::move(options), policy);
 }
 
-std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint,
+std::expected<IClient*, Error> NetModule::AddClient(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
                                                        FrameCodecFactory factory)
 {
@@ -374,7 +374,7 @@ std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint
     return AddClient(endpoint, handler, factory, std::move(co), ReconnectPolicy{});
 }
 
-std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint,
+std::expected<IClient*, Error> NetModule::AddClient(std::string_view endpoint,
                                                        IMainLoopHandler& handler,
                                                        FrameCodecFactory factory,
                                                        StreamClientOptions options,
@@ -407,7 +407,7 @@ std::expected<INetClient*, Error> NetModule::AddClient(std::string_view endpoint
     return MakeStreamClient(tcp, uds, executor_.Wrap(handler), factory, std::move(options), policy);
 }
 
-INetClient* NetModule::MakeStreamClient(const std::optional<TcpEndpoint>& tcp,
+IClient* NetModule::MakeStreamClient(const std::optional<TcpEndpoint>& tcp,
                                         const std::optional<UdsEndpoint>& uds,
                                         IConnectionHandler& handler,
                                         FrameCodecFactory factory,
@@ -505,7 +505,7 @@ std::expected<agent::AgentServer*, Error> NetModule::AddAgentServer(std::string_
     return raw;
 }
 
-std::expected<INetServer*, Error> NetModule::AddIoServer(std::string_view endpoint,
+std::expected<IServer*, Error> NetModule::AddIoServer(std::string_view endpoint,
                                                          IConnectionHandler& handler,
                                                          FrameCodecFactory factory)
 {
@@ -533,7 +533,7 @@ std::expected<INetServer*, Error> NetModule::AddIoServer(std::string_view endpoi
     return MakeStreamServer(tcp, uds, handler, factory, std::move(so), /*base_only=*/true); // handler 是单线程的路由器
 }
 
-std::expected<INetClient*, Error> NetModule::AddIoClient(std::string_view endpoint,
+std::expected<IClient*, Error> NetModule::AddIoClient(std::string_view endpoint,
                                                          IConnectionHandler& handler,
                                                          FrameCodecFactory factory,
                                                          ReconnectPolicy policy)

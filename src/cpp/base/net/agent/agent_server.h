@@ -1,6 +1,6 @@
 // Agent 一侧的整套服务端：监听一个 UDS，App 经共享内存或仅 UDS 接入（握手时协商，见 shm_channel_server.h），
 // 消息交给 AgentRouter 解析信封、核对身份、判过期、查路由表、转发（见 agent_router.h）。
-// 实现 INetServer：NetModule 经它持有，随模块启停。设计见 docs/共享内存IPC设计.md §6.1 / §10。
+// 实现 IServer：NetModule 经它持有，随模块启停。设计见 docs/共享内存IPC设计.md §6.1 / §10。
 //
 // **只用一个 EventLoop**：路由器与路由表是单线程访问的，通道、握手、仅 UDS 的连接、
 // 以及 Agent 之间的链路（用 router() 当 IConnectionHandler）的回调都必须在这个 loop 的线程上——链路的 TcpServer / TcpClient
@@ -16,7 +16,7 @@
 #include "base/net/codec/frame_codec_interface.h"
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_server_interface.h"
+#include "base/net/connection/server_interface.h"
 #include "base/net/endpoint/endpoint.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/agent/shm/shm_channel_server.h"
@@ -34,7 +34,7 @@ struct AgentServerOptions
     AgentRouterOptions router;
 };
 
-class AgentServer final : public INetServer
+class AgentServer final : public IServer
 {
 public:
     // table 只持引用，要比本对象活得久；只在路由器所在的 loop 线程上访问。

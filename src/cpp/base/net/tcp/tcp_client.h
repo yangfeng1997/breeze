@@ -1,4 +1,4 @@
-// TCP 客户端：连接一个 TcpEndpoint 并自动重连。与 UdsClient 并列，各自实现 INetClient，内部组合同一个 StreamDialer
+// TCP 客户端：连接一个 TcpEndpoint 并自动重连。与 UdsClient 并列，各自实现 IClient，内部组合同一个 StreamDialer
 // （重连 / 超时 / 状态逻辑只写了一份，见 stream/internal/stream_dialer.h）；
 // 区别只在类型化的端点与选项：TCP 专有的 keepalive、TLS 放在 TcpClientOptions，UDS 的选项里没有它们。
 // 生命周期、Start / Stop / Send 的约定见 stream/internal/stream_dialer.h。
@@ -9,7 +9,7 @@
 #include <memory>
 
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_client_interface.h"
+#include "base/net/connection/client_interface.h"
 #include "base/net/stream/internal/stream_dialer.h"
 #include "base/net/stream/stream_layer_interface.h"
 #include "base/net/tcp/tcp_endpoint.h"
@@ -29,7 +29,7 @@ struct TcpClientOptions
     ConnectFailedCallback on_connect_failed; // 空 = 不通知（仍会记日志）
 };
 
-class TcpClient final : public INetClient
+class TcpClient final : public IClient
 {
 public:
     // 连接与重连定时器都在这个 loop 上（见 StreamDialer）。

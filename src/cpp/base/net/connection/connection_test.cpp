@@ -13,8 +13,8 @@
 
 #include "base/buffer/shared_buffer.h"
 #include "base/net/connection/connection_interface.h"
-#include "base/net/connection/net_client_interface.h"
-#include "base/net/connection/net_server_interface.h"
+#include "base/net/connection/client_interface.h"
+#include "base/net/connection/server_interface.h"
 
 using namespace breeze;
 
@@ -176,8 +176,8 @@ void TestHandle()
     CHECK(!b.handle().valid() && b.handle().raw() == 0); // 没有句柄：无效句柄
 }
 
-// 与流无关的服务端 / 客户端：NetModule 与业务只认 INetServer / INetClient，将来的 RUdpServer / RUdpClient 就是这个角色。
-class FakeServer final : public INetServer
+// 与流无关的服务端 / 客户端：NetModule 与业务只认 IServer / IClient，将来的 RUdpServer / RUdpClient 就是这个角色。
+class FakeServer final : public IServer
 {
 public:
     explicit FakeServer(Endpoint ep)
@@ -200,7 +200,7 @@ private:
     Endpoint ep_;
 };
 
-class FakeClient final : public INetClient
+class FakeClient final : public IClient
 {
 public:
     explicit FakeClient(Endpoint ep)
@@ -235,12 +235,12 @@ private:
 
 void TestServerAndClientInterfaces()
 {
-    static_assert(std::is_abstract_v<INetServer> && std::is_abstract_v<INetClient>);
-    static_assert(std::has_virtual_destructor_v<INetServer> && std::has_virtual_destructor_v<INetClient>);
-    static_assert(!std::is_copy_constructible_v<INetServer> && !std::is_copy_constructible_v<INetClient>);
+    static_assert(std::is_abstract_v<IServer> && std::is_abstract_v<IClient>);
+    static_assert(std::has_virtual_destructor_v<IServer> && std::has_virtual_destructor_v<IClient>);
+    static_assert(!std::is_copy_constructible_v<IServer> && !std::is_copy_constructible_v<IClient>);
 
     // 经基类指针持有、启停、销毁：NetModule 就是这样用的。
-    std::vector<std::unique_ptr<INetServer>> servers;
+    std::vector<std::unique_ptr<IServer>> servers;
     servers.push_back(std::make_unique<FakeServer>(*Endpoint::Udp("127.0.0.1", 0)));
     servers.push_back(std::make_unique<FakeServer>(*Endpoint::Tcp("127.0.0.1", 0)));
     for (auto& s : servers)
@@ -252,7 +252,7 @@ void TestServerAndClientInterfaces()
         s->Stop();
     CHECK(static_cast<FakeServer&>(*servers[0]).starts == 1 && static_cast<FakeServer&>(*servers[0]).stops == 1);
 
-    std::unique_ptr<INetClient> c = std::make_unique<FakeClient>(*Endpoint::Udp("127.0.0.1", 9));
+    std::unique_ptr<IClient> c = std::make_unique<FakeClient>(*Endpoint::Udp("127.0.0.1", 9));
     CHECK(c->Send(SharedBuffer::CopyFrom(std::as_bytes(std::span("a", 1)))) == SendResult::Closed &&
           !c->handle().valid());
     CHECK(c->Start() == 0 && c->handle().valid());

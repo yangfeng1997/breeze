@@ -10,8 +10,8 @@
 #include <memory>
 
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_client_interface.h"
-#include "base/net/connection/net_server_interface.h"
+#include "base/net/connection/client_interface.h"
+#include "base/net/connection/server_interface.h"
 #include "base/net/stream/stream_layer_interface.h"
 #include "base/net/tcp/tcp_options.h"
 

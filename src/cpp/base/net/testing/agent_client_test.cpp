@@ -482,7 +482,7 @@ void TestDuplicateBusIdRetriesUntilFree()
     CHECK(second.SendStr("z") && second.rec.WaitMessages(1));
 }
 
-// 多个业务线程同时经 INetClient::Send 发：都汇到所属 IO 线程写环，一条不少（发送方按已收到的数流控，免得环满丢）。
+// 多个业务线程同时经 IClient::Send 发：都汇到所属 IO 线程写环，一条不少（发送方按已收到的数流控，免得环满丢）。
 void TestConcurrentSenders()
 {
     LeakCheck leak;

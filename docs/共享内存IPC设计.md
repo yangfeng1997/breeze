@@ -626,10 +626,10 @@ UDS / 链路的帧没有入队时刻，排队时间记 0）→ `PatchForForward`
 
 **新增（`src/cpp/base/net/agent/`，库 `breeze_net_agent`，依赖 `breeze_net_shm`）**：
 - `envelope`：信封（§10）、`ParseEnvelope` / `CheckExpire` / `PatchForForward`；`route_table`：`RouteTable` 与 `StaticRouteTable`；`agent_router`：`AgentRouter`（§10）；
-- `agent_server`：`AgentServer`（`INetServer`）= `AgentRouter` + `ShmChannelServer` + 仅 UDS 的数据通道，`NetModule` 经它持有；
+- `agent_server`：`AgentServer`（`IServer`）= `AgentRouter` + `ShmChannelServer` + 仅 UDS 的数据通道，`NetModule` 经它持有；
 - `shm_connection`（内部）：`ShmConnection : IConnection`——共享内存通道做成进连接表的 `IConnection`：Tx 环的生产者与 Rx 环的消费者都在所属 IO 线程上，业务线程发送经 `ConnectionHandle` 投递到那个线程
   （发送方预扣的 `pending_bytes` 写完环就还回去）；PauseRead / ResumeRead 对应暂停 / 恢复读 Rx 环（消息留在环里不丢）；Agent 不在时 Send 照常写 Tx 环，满了丢这一条并计 `tx_full_drops`、**返回 `SendResult::Full`**（IO 线程上直接 `Send` 当场如此；业务线程经 `ConnectionHandle` 发时写环是异步的，靠槽上的 `tx_full` 提示：环满之后 `kFullHintWindow`（2 ms）之内的发送当场得到 `Full`、不入队，计 `NetStats::send_full`，到点由 IO 线程上的一次性定时器清掉，清掉之后的第一条才真的去试）。**`Full` 保证没发出；`Ok` 不保证发出了**——提示置位之前已投递的那几条仍可能被丢，只进 `tx_full_drops`；
-- `agent_client`：`AgentClient`（`INetClient`）——App 一侧的**非阻塞**客户端：握手 → 按协商结果建 `ShmConnection` 或 `StreamConnection`；共享内存模式下 UDS 断开（Agent 掉线）**连接不关**，只置 `agent_down()`，后台按退避 `Reattach`；
+- `agent_client`：`AgentClient`（`IClient`）——App 一侧的**非阻塞**客户端：握手 → 按协商结果建 `ShmConnection` 或 `StreamConnection`；共享内存模式下 UDS 断开（Agent 掉线）**连接不关**，只置 `agent_down()`，后台按退避 `Reattach`；
   Reattach 被判定不可能成功（校验不过、被别的进程接管）才关闭这条连接再走全新的 Attach；**共享内存里的环被对端写坏（读写环时校验不过）、或接手 Agent 保留着的内存时校验不过，下一次 Attach 自动带 `discard_retained`**
   （Agent 保留着的是同一块坏内存，再"恢复"它只会再坏一次；不这样做会因为 `EINVAL` 不可重试而卡在 Idle——这是写 `TestCorruptTxRingClosesConnection` 时发现的）；仅 UDS 模式 UDS 断了就是关闭，按退避重新握手；`PrepareRestart(ms)` 之后的 `Stop()` / 析构当作重启，不发 `Bye`；析构同步停掉自己并等连接回收完。
 - `framework/net`：`NetModule::AddAgentClient`（端点 / 是否启用共享内存 / 环容量取配置 `net.agent_*`，业务回调回投主循环）、`AddAgentServer`、`AddIoServer` / `AddIoClient`（回调直接在 IO 线程）。配置：`net.proto` 的 `agent_endpoint`、`agent_shm_enabled`、`agent_shm_ring_mb`。

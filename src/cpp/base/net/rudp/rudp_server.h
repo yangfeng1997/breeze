@@ -24,7 +24,7 @@
 
 #include "base/net/connection/connection_handler_interface.h"
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_server_interface.h"
+#include "base/net/connection/server_interface.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/rudp/rudp_endpoint.h"
 #include "base/net/rudp/rudp_options.h"
@@ -47,7 +47,7 @@ struct RUdpServerOptions
     bool reuse_port = false;
 };
 
-class RUdpServer final : public INetServer
+class RUdpServer final : public IServer
 {
 public:
     // workers 非空时 socket 建在 workers 的 loop 上（reuse_port 时每个 worker 一个），空则只在 base 上一个；

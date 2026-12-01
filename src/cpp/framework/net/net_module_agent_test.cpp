@@ -293,7 +293,7 @@ void TestAgentWithTwoApps()
         const std::string req = MakeEnvelope(EnvType::kRequest, kApp1, kApp2, seq, "ping" + std::to_string(seq));
         CHECK(m1->client->Send(
                   SharedBuffer::CopyFrom(std::span(reinterpret_cast<const std::byte*>(req.data()), req.size()))) ==
-              SendResult::Ok); // 经 INetClient::Send：任意线程
+              SendResult::Ok); // 经 IClient::Send：任意线程
     }
     CHECK(WaitUntil([&] { return biz2.messages() == 20 && biz1.messages() == 20; }));
     for (std::uint64_t i = 0; i < 20; ++i)

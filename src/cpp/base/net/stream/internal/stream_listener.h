@@ -1,7 +1,7 @@
 // 字节流（TCP / UDS）服务端里管监听生命周期的那一层：acceptor 在 base loop 上，accept 之后过滤，把连接分到 workers 里连接数最少的
 // loop 上（没有 workers 就留在 base 上），停机钩子、跨线程销毁也在这里。设计见 docs/网络库设计.md §4.1 / §4.4 / §4.8。
 //
-// 内部类，不是公开接口，也不是 INetServer：TcpServer / UdsServer 各自实现 INetServer，内部组合一个 StreamListener，
+// 内部类，不是公开接口，也不是 IServer：TcpServer / UdsServer 各自实现 IServer，内部组合一个 StreamListener，
 // 这份逻辑只写一份。真正 accept 一个 fd 的是它里面的 Acceptor；TCP 与 UDS 的差异（SO_REUSEADDR、socket 文件、PeerCredentials……）
 // 留在 Acceptor 与 stream_socket_config 里按端点种类分支，没有做成多态。收通用的 Endpoint 与 StreamServerOptions（stream_options.h），
 // 测试里直接用它写 TCP / UDS 通用的用例。
@@ -22,7 +22,7 @@
 #include "base/net/codec/frame_codec_interface.h"
 #include "base/net/connection/connection_handler_interface.h"
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_server_interface.h"
+#include "base/net/connection/server_interface.h"
 #include "base/net/endpoint/endpoint.h"
 #include "base/net/endpoint/peer_info.h"
 #include "base/net/loop/event_loop_group.h"

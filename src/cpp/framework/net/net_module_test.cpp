@@ -167,7 +167,7 @@ public:
     bool ready() const { return ready_.load(std::memory_order_acquire); }
     const Endpoint& bound() const { return bound_; }
     NetModule* net() const { return net_; }
-    INetServer* server() const { return server_; }
+    IServer* server() const { return server_; }
 
 private:
     Biz& biz_;
@@ -175,7 +175,7 @@ private:
     std::optional<StreamServerOptions> options_; // 有值就走显式选项的 AddServer 重载
     LengthPrefixCodecFactory factory_{1 << 20};
     NetModule* net_ = nullptr;
-    INetServer* server_ = nullptr;
+    IServer* server_ = nullptr;
     Endpoint bound_ = *Endpoint::Tcp("127.0.0.1", 1);
     std::atomic<bool> ready_{false};
 };
@@ -190,7 +190,7 @@ public:
                  Biz& biz,
                  FrameCodecFactory f,
                  std::string target,
-                 INetClient*& out,
+                 IClient*& out,
                  std::optional<Explicit> options = std::nullopt)
         : Module(a)
         , biz_(biz)
@@ -218,7 +218,7 @@ private:
     Biz& biz_;
     FrameCodecFactory f_;
     std::string target_;
-    INetClient*& out_;
+    IClient*& out_;
     std::optional<Explicit> options_;
 };
 
@@ -255,7 +255,7 @@ public:
 private:
     Biz& biz_;
     std::string listen_;
-    INetServer* server_ = nullptr;
+    IServer* server_ = nullptr;
     Endpoint bound_ = *Endpoint::Tcp("127.0.0.1", 1);
     std::atomic<bool> ready_{false};
 };
@@ -526,7 +526,7 @@ void TestClientThroughModule(const std::string& listen)
     Biz client_biz;
     client_biz.echo = false;
     LengthPrefixCodecFactory factory(1 << 20);
-    INetClient* client = nullptr;
+    IClient* client = nullptr;
     App client_app("net-client");
     client_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
     client_app.RegisterModule([&](App& a)
@@ -574,7 +574,7 @@ void TestModuleDefaultTcpOptionsReachSockets()
     co.tcp.tcp_user_timeout = 29000ms;
     Biz client_biz;
     LengthPrefixCodecFactory factory(1 << 20);
-    INetClient* client = nullptr;
+    IClient* client = nullptr;
     App client_app("net-client");
     client_app.RegisterModule([&](App& a) { return std::make_unique<NetModule>(a, co); });
     client_app.RegisterModule(
@@ -634,7 +634,7 @@ void TestModuleDefaultConnectionOptionsReach(const std::string& listen)
         Biz client_biz;
         client_biz.echo = false;
         LengthPrefixCodecFactory factory(1 << 20);
-        INetClient* client = nullptr;
+        IClient* client = nullptr;
         App client_app("net-client");
         client_app.RegisterModule([&](App& a) { return std::make_unique<NetModule>(a, co); });
         client_app.RegisterModule(
@@ -736,7 +736,7 @@ void TestExplicitClientOptionsReachTypedClients(bool tcp)
     };
     Biz biz;
     LengthPrefixCodecFactory factory(1 << 20);
-    INetClient* client = nullptr;
+    IClient* client = nullptr;
     App app("net-client");
     app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
     app.RegisterModule(
@@ -758,7 +758,7 @@ void TestExplicitClientConnectTimeoutReaches(const std::string& target)
     co.connect_timeout = 0ms;
     Biz biz;
     LengthPrefixCodecFactory factory(1 << 20);
-    INetClient* client = nullptr;
+    IClient* client = nullptr;
     App app("net-client");
     app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
     app.RegisterModule(
@@ -802,7 +802,7 @@ void TestExplicitClientConnectionAndTcpOptionsReach(const std::string& listen)
     Biz client_biz;
     client_biz.echo = false;
     LengthPrefixCodecFactory factory(1 << 20);
-    INetClient* client = nullptr;
+    IClient* client = nullptr;
     App client_app("net-client");
     client_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
     client_app.RegisterModule(

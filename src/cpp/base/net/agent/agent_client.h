@@ -1,5 +1,5 @@
 // App 一侧连本机 Agent 的客户端：握手时协商传输方式——共享内存（+ UDS 探活与控制）或仅 UDS——然后表现成一条普通的 IConnection，
-// 业务用 IConnectionHandler 收事件、经 ConnectionHandle / INetClient::Send 发消息，不用关心底下是哪种传输。
+// 业务用 IConnectionHandler 收事件、经 ConnectionHandle / IClient::Send 发消息，不用关心底下是哪种传输。
 // 设计见 docs/共享内存IPC设计.md §6.1 / §6.2 / §6.5。
 //
 // 传输方式（AgentClientOptions::transport，App 侧可配置）：
@@ -34,7 +34,7 @@
 #include "base/net/codec/frame_codec_interface.h"
 #include "base/net/connection/connection_handler_interface.h"
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_client_interface.h"
+#include "base/net/connection/client_interface.h"
 #include "base/net/endpoint/endpoint.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/agent/shm/shm_protocol.h"
@@ -85,7 +85,7 @@ struct AgentClientStats
     std::uint64_t last_backoff_ms = 0;   // 最近一次退避等了多久（诊断用：成功之后应当回到 reconnect.initial_delay）
 };
 
-class AgentClient final : public INetClient
+class AgentClient final : public IClient
 {
 public:
     enum class Link : std::uint8_t
@@ -98,7 +98,7 @@ public:
     AgentClient(EventLoop& loop, Endpoint endpoint, AgentClientOptions options, IConnectionHandler& handler);
     ~AgentClient() override;
 
-    // INetClient。Start 只返回参数类错误（busid 不合法、端点不是 UDS、transport 不合法 → EINVAL / EPROTONOSUPPORT；
+    // IClient。Start 只返回参数类错误（busid 不合法、端点不是 UDS、transport 不合法 → EINVAL / EPROTONOSUPPORT；
     // group 正在停机 ESHUTDOWN）；握手失败走 on_connect_failed 与退避重试。
     [[nodiscard]] int Start() override;
     // 停止重连并关闭当前连接（共享内存模式先发 Bye）。该连接的 OnClosed 仍会且仅会触发一次。

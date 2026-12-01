@@ -26,7 +26,7 @@
 #include "base/net/connection/connection_handle.h"
 #include "base/net/connection/connection_handler_interface.h"
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_client_interface.h"
+#include "base/net/connection/client_interface.h"
 #include "base/net/connection/send_result.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/rudp/rudp_endpoint.h"
@@ -50,7 +50,7 @@ struct RUdpClientOptions
     ConnectFailedCallback on_connect_failed;
 };
 
-class RUdpClient final : public INetClient
+class RUdpClient final : public IClient
 {
 public:
     RUdpClient(EventLoop& loop,

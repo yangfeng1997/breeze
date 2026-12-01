@@ -17,14 +17,14 @@ namespace breeze
 // 放在各服务端的选项里而不是 IConnectionHandler：客户端也用后者。
 using AcceptFilter = std::move_only_function<bool(const PeerInfo&) noexcept>;
 
-class INetServer
+class IServer
 {
 public:
-    INetServer() = default;
-    virtual ~INetServer() = default;
+    IServer() = default;
+    virtual ~IServer() = default;
 
-    INetServer(const INetServer&) = delete;
-    INetServer& operator=(const INetServer&) = delete;
+    IServer(const IServer&) = delete;
+    IServer& operator=(const IServer&) = delete;
 
     // 开始接受连接。workers（给了的话）必须已 Start（否则是编程错误）；只能调用一次。0 = 成功，否则 errno，失败时已回滚；
     // loop 正在 / 已经停机返回 ESHUTDOWN。具体的错误码见各实现（比如 EADDRINUSE、EPROTONOSUPPORT）。

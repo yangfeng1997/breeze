@@ -480,7 +480,7 @@ int RunDrive(const Args& a)
     EventLoopGroup group(EventLoopGroupOptions{1, 16});
     if (group.Start() != 0)
         Die("EventLoopGroup 启动失败");
-    std::unique_ptr<INetClient> client;
+    std::unique_ptr<IClient> client;
     if (mode == "uds")
     {
         const auto ep = UdsEndpoint::Parse(a.Get("listen"));

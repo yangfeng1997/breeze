@@ -718,7 +718,7 @@ class MainLoopServer final : public EchoServer
         LengthPrefixCodecFactory factory_{1024 * 1024};
         std::promise<Endpoint>& ready_;
         RUdpServer*& rudp_out_;
-        INetServer* server_ = nullptr;
+        IServer* server_ = nullptr;
     };
 
 public:

@@ -33,7 +33,7 @@ namespace
 constexpr std::size_t kMaxFrame = 1 << 20;
 
 // 基类的多态销毁；只收 UdsEndpoint：通用 Endpoint 与 TCP 的端点都传不进来。
-static_assert(std::is_base_of_v<INetServer, UdsServer> && std::is_base_of_v<INetClient, UdsClient>);
+static_assert(std::is_base_of_v<IServer, UdsServer> && std::is_base_of_v<IClient, UdsClient>);
 template <typename Server, typename Ep, typename Opts>
 inline constexpr bool kServerCtor =
     std::is_constructible_v<Server, EventLoop&, const Ep&, Opts, IConnectionHandler&, FrameCodecFactory>;

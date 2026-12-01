@@ -20,14 +20,14 @@ namespace breeze
 // 放在各客户端的选项里而不是 IConnectionHandler：服务端也用后者。
 using ConnectFailedCallback = std::move_only_function<void(int sys_errno, bool will_retry) noexcept>;
 
-class INetClient
+class IClient
 {
 public:
-    INetClient() = default;
-    virtual ~INetClient() = default;
+    IClient() = default;
+    virtual ~IClient() = default;
 
-    INetClient(const INetClient&) = delete;
-    INetClient& operator=(const INetClient&) = delete;
+    IClient(const IClient&) = delete;
+    IClient& operator=(const IClient&) = delete;
 
     // 开始连接并自动重连。任意线程；group 必须已 Start（否则是编程错误）。只返回参数类错误（选项不合法 EINVAL 等）；
     // 连接建立失败不在这里报，走各实现的失败回调。group 正在 / 已经停机返回 ESHUTDOWN。

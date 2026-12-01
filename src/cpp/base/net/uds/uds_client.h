@@ -1,4 +1,4 @@
-// UDS 客户端：连接一个 UdsEndpoint 并自动重连。与 TcpClient 并列，各自实现 INetClient，内部组合同一个 StreamDialer
+// UDS 客户端：连接一个 UdsEndpoint 并自动重连。与 TcpClient 并列，各自实现 IClient，内部组合同一个 StreamDialer
 // （重连 / 超时 / 状态逻辑只写了一份）；UDS 的选项里没有 TCP 专有的 keepalive 等。
 // 对端 sidecar 还没创建 socket 文件（ENOENT）时按退避重试。
 // 生命周期、Start / Stop / Send 的约定见 stream/internal/stream_dialer.h。
@@ -8,7 +8,7 @@
 #include <chrono>
 
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_client_interface.h"
+#include "base/net/connection/client_interface.h"
 #include "base/net/stream/internal/stream_dialer.h"
 #include "base/net/uds/uds_endpoint.h"
 
@@ -23,7 +23,7 @@ struct UdsClientOptions
     ConnectFailedCallback on_connect_failed; // 空 = 不通知（仍会记日志）
 };
 
-class UdsClient final : public INetClient
+class UdsClient final : public IClient
 {
 public:
     // 连接与重连定时器都在这个 loop 上（见 StreamDialer）。

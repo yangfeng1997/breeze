@@ -1,6 +1,6 @@
 // 字节流（TCP / UDS）客户端里管连接与重连生命周期的那一层：连接一个对端并自动重连。设计见 docs/网络库设计.md §4.1 / §4.8。
 //
-// 内部类，不是公开接口，也不是 INetClient：TcpClient / UdsClient 各自实现 INetClient，内部组合一个 StreamDialer，
+// 内部类，不是公开接口，也不是 IClient：TcpClient / UdsClient 各自实现 IClient，内部组合一个 StreamDialer，
 // 这份逻辑只写一份；连接与握手的状态机是它里面的 Connector。收通用的 Endpoint 与 StreamClientOptions（stream_options.h），
 // 测试里直接用它写 TCP / UDS 通用的用例。
 //
@@ -25,7 +25,7 @@
 #include "base/net/connection/connection_handle.h"
 #include "base/net/connection/connection_handler_interface.h"
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_client_interface.h"
+#include "base/net/connection/client_interface.h"
 #include "base/net/connection/send_result.h"
 #include "base/net/endpoint/endpoint.h"
 #include "base/net/loop/event_loop_group.h"

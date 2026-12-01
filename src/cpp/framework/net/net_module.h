@@ -1,4 +1,4 @@
-// 网络模块：装配 IO 线程（一个 base loop，加可选的 worker 线程组）、各传输的服务端 / 客户端（经 INetServer / INetClient
+// 网络模块：装配 IO 线程（一个 base loop，加可选的 worker 线程组）、各传输的服务端 / 客户端（经 IServer / IClient
 // 接口持有）与 MainLoopExecutor，把连接事件回投 App 主循环。
 // IO 线程是 muduo 式的：NetModule 持有一个 base loop（自己的一个线程，负责 accept、客户端连接、Agent、rudp 客户端），
 // io_threads 是另外的 worker 线程数——0 = 所有 IO 都在 base 上；N > 0 = 服务端接受的新连接分发到 N 个 worker。
@@ -31,8 +31,8 @@
 #include "base/net/agent/agent_client.h"
 #include "base/net/agent/agent_server.h"
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_client_interface.h"
-#include "base/net/connection/net_server_interface.h"
+#include "base/net/connection/client_interface.h"
+#include "base/net/connection/server_interface.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/net_stats.h"
@@ -115,35 +115,35 @@ public:
     // 装配：Init 之后、Start 之前（通常在依赖 net 的模块的 Init 里）。endpoint 是 tcp://ip:port | tls://ip:port |
     // ws://ip:port[/path] | wss://ip:port[/path] | unix:///path | unix-abstract://name |
     // udp://ip:port（配置里直接写字符串）； 不合法返回错误并带上原字符串。**ws:// / wss:// 自带分帧**，用不带 codec
-    // 工厂的重载；给它工厂是错误（不静默忽略）。 返回的指针在模块存活期内有效。 之后经 INetClient::Send /
+    // 工厂的重载；给它工厂是错误（不静默忽略）。 返回的指针在模块存活期内有效。 之后经 IClient::Send /
     // ConnectionHandle 发送；handler 与 factory 要比 Shutdown 活得久。 udp:// 的 AddServer 装配的是 rudp
     // 服务端（用模块的 rudp 与 rudp_reuse_port；显式选项里只有 connection 与 accept_filter 对它有意义），factory
     // 对它被忽略：rudp 的消息自带边界，没有 codec。要签发票据就要拿到 RUdpServer， 用 AddRUdpServer（或对返回的
-    // INetServer* 做 dynamic_cast）。 AddClient 不收 udp://：rudp 客户端要凭票据握手，用 AddRUdpClient。 不带 codec
+    // IServer* 做 dynamic_cast）。 AddClient 不收 udp://：rudp 客户端要凭票据握手，用 AddRUdpClient。 不带 codec
     // 工厂：只收 ws:// / wss://（WebSocket 自带分帧，选项取 NetModuleOptions::ws_server）。
-    std::expected<INetServer*, Error> AddServer(std::string_view endpoint, IMainLoopHandler& handler);
-    std::expected<INetServer*, Error> AddServer(std::string_view endpoint,
+    std::expected<IServer*, Error> AddServer(std::string_view endpoint, IMainLoopHandler& handler);
+    std::expected<IServer*, Error> AddServer(std::string_view endpoint,
                                                 IMainLoopHandler& handler,
                                                 StreamServerOptions options);
-    std::expected<INetServer*, Error> AddServer(std::string_view endpoint,
+    std::expected<IServer*, Error> AddServer(std::string_view endpoint,
                                                 IMainLoopHandler& handler,
                                                 FrameCodecFactory factory);
-    std::expected<INetServer*, Error> AddServer(std::string_view endpoint,
+    std::expected<IServer*, Error> AddServer(std::string_view endpoint,
                                                 IMainLoopHandler& handler,
                                                 FrameCodecFactory factory,
                                                 StreamServerOptions options);
     // 不带 codec 工厂：只收 ws:// / wss://（选项取 NetModuleOptions::ws_client；Host 头默认用端点里的 authority）。
-    std::expected<INetClient*, Error> AddClient(std::string_view endpoint,
+    std::expected<IClient*, Error> AddClient(std::string_view endpoint,
                                                 IMainLoopHandler& handler,
                                                 ReconnectPolicy policy = {});
-    std::expected<INetClient*, Error> AddClient(std::string_view endpoint,
+    std::expected<IClient*, Error> AddClient(std::string_view endpoint,
                                                 IMainLoopHandler& handler,
                                                 StreamClientOptions options,
                                                 ReconnectPolicy policy = {});
-    std::expected<INetClient*, Error> AddClient(std::string_view endpoint,
+    std::expected<IClient*, Error> AddClient(std::string_view endpoint,
                                                 IMainLoopHandler& handler,
                                                 FrameCodecFactory factory);
-    std::expected<INetClient*, Error> AddClient(std::string_view endpoint,
+    std::expected<IClient*, Error> AddClient(std::string_view endpoint,
                                                 IMainLoopHandler& handler,
                                                 FrameCodecFactory factory,
                                                 StreamClientOptions options,
@@ -175,10 +175,10 @@ public:
     // 回调直接在 IO 线程上执行（不回投主循环）的服务端 / 客户端：Agent 之间的转发链路用，handler 是
     // AgentServer::router()，所以连接只在 base 上（不分发到 worker）。端点是 tcp:// 或 unix://（不收 udp://）。
     // handler 与 factory 要比 Shutdown 活得久。
-    std::expected<INetServer*, Error> AddIoServer(std::string_view endpoint,
+    std::expected<IServer*, Error> AddIoServer(std::string_view endpoint,
                                                   IConnectionHandler& handler,
                                                   FrameCodecFactory factory);
-    std::expected<INetClient*, Error> AddIoClient(std::string_view endpoint,
+    std::expected<IClient*, Error> AddIoClient(std::string_view endpoint,
                                                   IConnectionHandler& handler,
                                                   FrameCodecFactory factory,
                                                   ReconnectPolicy policy = {});
@@ -235,13 +235,13 @@ private:
     // 装配 TCP / UDS 的服务端 / 客户端（handler 已经按需包装过）。AddServer / AddIoServer 与 AddClient / AddIoClient
     // 共用。
     // io_only：连接只留在 base 上、不分发到 worker（Agent 之间的链路，handler 是单线程的路由器）。
-    INetServer* MakeStreamServer(const std::optional<TcpEndpoint>& tcp,
+    IServer* MakeStreamServer(const std::optional<TcpEndpoint>& tcp,
                                  const std::optional<UdsEndpoint>& uds,
                                  IConnectionHandler& handler,
                                  FrameCodecFactory factory,
                                  StreamServerOptions options,
                                  bool base_only = false);
-    INetClient* MakeStreamClient(const std::optional<TcpEndpoint>& tcp,
+    IClient* MakeStreamClient(const std::optional<TcpEndpoint>& tcp,
                                  const std::optional<UdsEndpoint>& uds,
                                  IConnectionHandler& handler,
                                  FrameCodecFactory factory,
@@ -260,8 +260,8 @@ private:
     Thread base_thread_;
     std::atomic<bool> started_{false};
     std::atomic<bool> base_done_{false}; // base_.Run() 已返回
-    std::vector<std::unique_ptr<INetServer>> servers_;
-    std::vector<std::unique_ptr<INetClient>> clients_;
+    std::vector<std::unique_ptr<IServer>> servers_;
+    std::vector<std::unique_ptr<IClient>> clients_;
     std::vector<std::unique_ptr<RUdpClient>> rudp_clients_; // 不随模块启动，见 AddRUdpClient
     // tls:// / wss:// 用的上下文，Init 时按 NetModuleOptions::tls 建；之后指针本身不再变（ReloadTls
     // 只换里面的上下文）。

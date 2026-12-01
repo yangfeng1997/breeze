@@ -1,4 +1,4 @@
-// TCP 服务端：监听一个 TcpEndpoint。与 UdsServer 并列，各自实现 INetServer，内部组合同一个 StreamListener
+// TCP 服务端：监听一个 TcpEndpoint。与 UdsServer 并列，各自实现 IServer，内部组合同一个 StreamListener
 // （accept / 过滤 / 分配 loop / 停机的逻辑只写了一份，见 stream/internal/stream_listener.h）。
 // 区别只在类型化的端点与选项：TCP 专有的 keepalive、TLS 放在 TcpServerOptions，UDS 的选项里没有它们。
 // 生命周期、Start / Stop 的约定见 stream/internal/stream_listener.h。
@@ -10,7 +10,7 @@
 #include <memory>
 
 #include "base/net/connection/connection_options.h"
-#include "base/net/connection/net_server_interface.h"
+#include "base/net/connection/server_interface.h"
 #include "base/net/stream/internal/stream_listener.h"
 #include "base/net/stream/stream_layer_interface.h"
 #include "base/net/tcp/tcp_endpoint.h"
@@ -30,7 +30,7 @@ struct TcpServerOptions
     int backlog = SOMAXCONN;      // 内核还会按 net.core.somaxconn 截断
 };
 
-class TcpServer final : public INetServer
+class TcpServer final : public IServer
 {
 public:
     // acceptor 在 base loop 上；workers 非空时新连接分发过去，空则连接也留在 base 上（见 StreamListener）。

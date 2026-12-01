@@ -34,8 +34,8 @@ PUBLIC_HEADERS = {
     NET + "connection/connection_handle.h",
     NET + "connection/connection_handler_interface.h",
     NET + "connection/connection_options.h",
-    NET + "connection/net_client_interface.h",
-    NET + "connection/net_server_interface.h",
+    NET + "connection/client_interface.h",
+    NET + "connection/server_interface.h",
     NET + "connection/send_result.h",
     # endpoint/、codec/
     NET + "endpoint/endpoint.h",
