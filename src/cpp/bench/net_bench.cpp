@@ -173,22 +173,30 @@ bool ParseBool(const std::string& s)
     Die("--reuse-port 只能是 true 或 false");
 }
 
-std::uint64_t GroupIterations(EventLoopGroup& group)
+std::vector<EventLoop*> GroupLoops(EventLoopGroup& group)
+{
+    std::vector<EventLoop*> loops;
+    for (std::size_t i = 0; i < GroupAccess::LoopCount(group); ++i)
+        loops.push_back(&GroupAccess::LoopAt(group, i));
+    return loops;
+}
+
+std::uint64_t LoopIterations(const std::vector<EventLoop*>& loops)
 {
     std::uint64_t total = 0;
-    for (std::size_t i = 0; i < GroupAccess::LoopCount(group); ++i)
-        total += GroupAccess::LoopAt(group, i).Iterations();
+    for (const EventLoop* l : loops)
+        total += l->Iterations();
     return total;
 }
 
-std::vector<pthread_t> PinGroup(EventLoopGroup& group, int cpu)
+std::vector<pthread_t> PinLoops(const std::vector<EventLoop*>& loops, int cpu)
 {
     std::vector<pthread_t> threads;
-    for (std::size_t i = 0; i < GroupAccess::LoopCount(group); ++i)
+    for (EventLoop* loop : loops)
     {
         std::promise<pthread_t> ready;
         auto future = ready.get_future();
-        GroupAccess::LoopAt(group, i).Post(
+        loop->Post(
             [cpu, &ready]
             {
                 // --server-cpu 只指定一个核时，所有服务端 IO 线程共用它。
@@ -731,7 +739,9 @@ public:
     Endpoint Start(const Endpoint& ep, int cpu) override
     {
         NetModuleOptions no;
-        no.group = {static_cast<std::uint32_t>(io_threads_), g_table_slots};
+        // 一个 IO 线程时全在 base 上（muduo 的 0 个 worker），N > 1 才开 N 个 worker。
+        no.io_threads = io_threads_ > 1 ? static_cast<std::uint32_t>(io_threads_) : 0;
+        no.max_connections_per_loop = g_table_slots;
         no.rudp_reuse_port = reuse_port_;
         no.rudp.flush_on_send = true; // 只对 udp:// 生效，与 rudp 一样用低延迟配置
 #if !defined(BREEZE_BENCH_NO_TLS)
@@ -773,7 +783,7 @@ public:
                     Die(result_.error().msg.c_str());
             });
         const Endpoint actual = bound.get(); // Run 失败时 Die 会退出进程，不会一直等
-        io_threads_native_ = PinGroup(net_->group(), cpu);
+        io_threads_native_ = PinLoops(IoLoops(), cpu);
         return actual;
     }
     void Stop() override
@@ -792,8 +802,8 @@ public:
     pthread_t ServerThread() override { return io_threads_native_.front(); }
     std::vector<pthread_t> ServerThreads() override { return io_threads_native_; }
     pthread_t ExtraThread() override { return thread_.native_handle(); }
-    std::uint64_t Connections() override { return net_->group().GetStats().connections; }
-    std::uint64_t Iterations() override { return GroupIterations(net_->group()); }
+    std::uint64_t Connections() override { return net_->GetStats().connections; }
+    std::uint64_t Iterations() override { return LoopIterations(IoLoops()); }
     std::vector<RUdpTicket> IssueTickets(int n) override
     {
         REQUIRE(rudp_ && rudp_server_ != nullptr);
@@ -808,6 +818,14 @@ public:
     }
 
 private:
+    // 处理连接的 IO loop：有 worker 就是它们，否则是 base。
+    std::vector<EventLoop*> IoLoops()
+    {
+        if (EventLoopGroup* w = net_->workers())
+            return GroupLoops(*w);
+        return {&net_->loop()};
+    }
+
     int mainloop_cpu_;
     bool rudp_;
     std::string scheme_;
@@ -990,7 +1008,7 @@ public:
         so.max_pending_tickets = 1u << 18; // 10 万会话时要一次签发 10 万张票据，超过默认的 65536
         server_ = std::make_unique<RUdpServer>(*group_, *RUdpEndpoint::From(ep), std::move(so), handler_);
         REQUIRE(server_->Start() == 0);
-        io_threads_native_ = PinGroup(*group_, cpu);
+        io_threads_native_ = PinLoops(GroupLoops(*group_), cpu);
         return server_->endpoint();
     }
     void Stop() override
@@ -1003,7 +1021,7 @@ public:
     pthread_t ServerThread() override { return io_threads_native_.front(); }
     std::vector<pthread_t> ServerThreads() override { return io_threads_native_; }
     std::uint64_t Connections() override { return group_->GetStats().connections; }
-    std::uint64_t Iterations() override { return GroupIterations(*group_); }
+    std::uint64_t Iterations() override { return LoopIterations(GroupLoops(*group_)); }
     std::uint64_t BytesIn() override { return group_->GetStats().bytes_in; }
     double MaxLoopLagUs() override
     {
@@ -1340,7 +1358,7 @@ public:
             co.connection.high_water_mark = 64u << 20;
             co.tls = tls_ctx_;
             clients_.push_back(std::make_unique<StreamClient>(
-                *group_, ep_, std::move(co), ReconnectPolicy{20ms, 500ms, 2.0, 0.0}, *handlers_.back(), factory));
+                GroupAccess::LoopAt(*group_, 0), ep_, std::move(co), ReconnectPolicy{20ms, 500ms, 2.0, 0.0}, *handlers_.back(), factory));
             REQUIRE(clients_.back()->Start() == 0);
         }
     }

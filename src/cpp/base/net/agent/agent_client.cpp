@@ -21,6 +21,7 @@
 #include "base/net/loop/poller.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/group_access.h"
+#include "base/net/stream/internal/loop_source.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/stream/internal/backoff.h"
 #include "base/net/stream/internal/fd_passing.h"
@@ -421,8 +422,8 @@ struct AgentClient::Impl
         Backoff,     // 等退避定时器，再握手 / 再 Reattach
     };
 
-    Impl(EventLoopGroup& g, Endpoint e, AgentClientOptions o, IConnectionHandler& u)
-        : group(g)
+    Impl(LoopSource s, Endpoint e, AgentClientOptions o, IConnectionHandler& u)
+        : src(s)
         , ep(std::move(e))
         , opt(std::move(o))
         , adapter(std::make_shared<Adapter>(u))
@@ -432,7 +433,7 @@ struct AgentClient::Impl
         adapter->impl.store(this);
     }
 
-    EventLoopGroup& group;
+    LoopSource src;
     Endpoint ep;
     AgentClientOptions opt;
     std::shared_ptr<Adapter> adapter;
@@ -837,16 +838,16 @@ void AgentClient::Impl::StopOnLoop()
 
 // ---- AgentClient ----
 
-AgentClient::AgentClient(EventLoopGroup& group, Endpoint endpoint, AgentClientOptions options, IConnectionHandler& handler)
+AgentClient::AgentClient(EventLoop& loop, Endpoint endpoint, AgentClientOptions options, IConnectionHandler& handler)
     : endpoint_(endpoint)
-    , impl_(std::make_unique<Impl>(group, std::move(endpoint), std::move(options), handler))
+    , impl_(std::make_unique<Impl>(LoopSource::Of(loop), std::move(endpoint), std::move(options), handler))
 {
 }
 
 AgentClient::~AgentClient()
 {
     Impl& m = *impl_;
-    if (m.loop != nullptr && m.group.running())
+    if (m.loop != nullptr && m.src.Running())
     {
         // 同步停：不然 Stop 投递的任务可能在本对象销毁之后才在 loop 上跑。
         (void)m.loop->CallSync(
@@ -876,16 +877,12 @@ int AgentClient::Start()
         return EINVAL;
     if (endpoint_.kind() != Endpoint::Kind::Unix && endpoint_.kind() != Endpoint::Kind::UnixAbstract)
         return EPROTONOSUPPORT; // fd 只能经 UDS 传递；仅 UDS 也要先在 UDS 上协商
-    if (!m.group.running())
-    {
-        if (m.group.stopping())
-            return ESHUTDOWN;
-        LOG_FATAL("AgentClient::Start 之前必须已 EventLoopGroup::Start() 成功 endpoint={}", endpoint_.ToString());
-    }
+    if (!m.src.Running())
+        return ESHUTDOWN;
     {
         const std::lock_guard lk(m.pick_mu);
         if (m.loop == nullptr)
-            m.loop = &GroupAccess::PickLoop(m.group);
+            m.loop = &m.src.PickControlLoop();
     }
     m.loop->Post([&m] { m.StartOnLoop(); });
     return 0;

@@ -19,16 +19,6 @@ StreamClientOptions ToStreamOptions(UdsClientOptions&& o)
 
 } // namespace
 
-UdsClient::UdsClient(EventLoopGroup& group,
-                     const UdsEndpoint& peer,
-                     UdsClientOptions options,
-                     ReconnectPolicy policy,
-                     IConnectionHandler& handler,
-                     const IFrameCodecFactory& factory)
-    : StreamClient(group, peer.endpoint(), ToStreamOptions(std::move(options)), policy, handler, factory)
-{
-}
-
 UdsClient::UdsClient(EventLoop& loop,
                      const UdsEndpoint& peer,
                      UdsClientOptions options,

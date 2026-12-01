@@ -23,13 +23,7 @@ struct UdsClientOptions
 class UdsClient final : public StreamClient
 {
 public:
-    UdsClient(EventLoopGroup& group,
-              const UdsEndpoint& peer,
-              UdsClientOptions options,
-              ReconnectPolicy policy,
-              IConnectionHandler& handler,
-              const IFrameCodecFactory& factory);
-    // muduo 式：连接与重连定时器都在这个 loop 上（见 StreamClient）。
+    // 连接与重连定时器都在这个 loop 上（见 StreamClient）。
     UdsClient(EventLoop& loop,
               const UdsEndpoint& peer,
               UdsClientOptions options,

@@ -7,6 +7,7 @@
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
 #include "base/net/loop/group_access.h"
+#include "base/net/stream/internal/loop_source.h"
 #include "base/net/rudp/internal/rudp_connection.h"
 #include "base/net/rudp/internal/udp_socket.h"
 
@@ -51,8 +52,8 @@ struct RUdpClient::Impl final : IDatagramHandler, RUdpConnection::Owner, IConnec
         Closing,
     };
 
-    Impl(EventLoopGroup& g, Endpoint ep, RUdpClientOptions o, IConnectionHandler& h, std::atomic<std::uint64_t>& hd)
-        : group(g)
+    Impl(LoopSource s, Endpoint ep, RUdpClientOptions o, IConnectionHandler& h, std::atomic<std::uint64_t>& hd)
+        : src(s)
         , server(std::move(ep))
         , options(std::move(o))
         , handler(h)
@@ -61,7 +62,7 @@ struct RUdpClient::Impl final : IDatagramHandler, RUdpConnection::Owner, IConnec
     {
     }
 
-    EventLoopGroup& group;
+    LoopSource src;
     Endpoint server;
     RUdpClientOptions options;
     IConnectionHandler& handler;
@@ -364,19 +365,19 @@ void RUdpClient::Impl::StopOnLoop()
 
 // ---- 对外 ----
 
-RUdpClient::RUdpClient(EventLoopGroup& group,
+RUdpClient::RUdpClient(EventLoop& loop,
                        const RUdpEndpoint& server,
                        RUdpClientOptions options,
                        IConnectionHandler& handler)
     : server_(server.endpoint())
-    , impl_(std::make_unique<Impl>(group, server.endpoint(), std::move(options), handler, handle_))
+    , impl_(std::make_unique<Impl>(LoopSource::Of(loop), server.endpoint(), std::move(options), handler, handle_))
 {
 }
 
 RUdpClient::~RUdpClient()
 {
     Impl& m = *impl_;
-    if (m.loop == nullptr || !m.group.running())
+    if (m.loop == nullptr || !m.src.Running())
         return; // 没 Start 过；或 group 已 Shutdown，停机钩子已经处理过
     // 同步停：不然 Stop 投递的任务可能在本对象销毁之后才在 loop 上跑。
     (void)m.loop->CallSync(
@@ -399,13 +400,8 @@ RUdpClient::~RUdpClient()
 int RUdpClient::Start()
 {
     Impl& m = *impl_;
-    if (!m.group.running())
-    {
-        // 回调里 Start()（文档允许）可能恰好撞上停机：返回 ESHUTDOWN，不是编程错误。
-        if (m.group.stopping())
-            return ESHUTDOWN;
-        LOG_FATAL("RUdpClient::Start 之前必须已 EventLoopGroup::Start() 成功 server={}", server_.ToString());
-    }
+    if (!m.src.Running())
+        return ESHUTDOWN; // 回调里 Start()（文档允许）可能恰好撞上停机：返回 ESHUTDOWN，不是编程错误
     RUdpTicket t;
     {
         const std::lock_guard lk(m.ticket_mu);
@@ -415,7 +411,7 @@ int RUdpClient::Start()
         m.options.hello_interval.count() <= 0 || m.options.ping_interval.count() < 0)
         return EINVAL;
     if (m.loop == nullptr)
-        m.loop = &GroupAccess::PickLoop(m.group);
+        m.loop = &m.src.PickControlLoop();
     m.loop->Post(
         [&m, t]
         {

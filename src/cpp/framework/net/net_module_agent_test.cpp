@@ -1,6 +1,6 @@
 // NetModule 的 Agent 接入：一个 Agent（AddAgentServer，路由在 IO 线程内）加两个 App（AddAgentClient），
 // App 的业务回调在各自的主循环线程上；一个 App 走共享内存、一个因为配置关掉了共享内存而只用 UDS，对业务透明。
-// 参数错误（端点、通道名、io_threads）、配置到选项的映射。无测试框架依赖：失败即 abort。
+// 参数错误（端点、通道名）、配置到选项的映射。无测试框架依赖：失败即 abort。
 
 #include <atomic>
 #include <chrono>
@@ -113,11 +113,12 @@ private:
     std::vector<std::thread::id> threads_;
 };
 
-NetModuleOptions Options(std::uint32_t io_threads = 1)
+// io_threads 是 worker 数：Agent 与 Agent 之间的链路恒在 base 上，不受它影响（路由器单线程）。
+NetModuleOptions Options(std::uint32_t io_threads = 0)
 {
     NetModuleOptions o;
-    o.group.io_threads = io_threads;
-    o.group.max_connections_per_loop = 256;
+    o.io_threads = io_threads;
+    o.max_connections_per_loop = 256;
     o.shutdown_deadline = std::chrono::milliseconds(2000);
     return o;
 }
@@ -228,7 +229,7 @@ void TestAgentWithTwoApps()
 
     // Agent
     App agent_app("agent");
-    agent_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, Options()); });
+    agent_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, Options(/*io_threads=*/2)); }); // 有 worker 也不影响 Agent
     AgentModule* am = nullptr;
     agent_app.RegisterModule(
         [&](App& a)
@@ -399,15 +400,6 @@ void TestAssemblyErrors()
                                                  return c ? std::expected<void, Error>{} : std::unexpected(c.error());
                                              });
         CHECK(Has(e, "bad name"));
-    }
-    { // 路由器是单线程的：io_threads 不是 1 就拒绝。
-        const std::string e = RunInitFailure(Options(/*io_threads=*/2),
-                                             [&](NetModule& n) -> std::expected<void, Error>
-                                             {
-                                                 auto s = n.AddAgentServer("unix:///tmp/never-used.sock", table);
-                                                 return s ? std::expected<void, Error>{} : std::unexpected(s.error());
-                                             });
-        CHECK(Has(e, "io_threads") && Has(e, "2"));
     }
     { // 监听端点不合法 / 不是 UDS。
         const std::string e = RunInitFailure(Options(),

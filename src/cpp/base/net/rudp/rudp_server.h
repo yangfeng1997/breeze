@@ -49,10 +49,18 @@ struct RUdpServerOptions
 class RUdpServer final : public INetServer
 {
 public:
+    // group 版：group 里的全部 loop 平等，reuse_port 时每个 loop 一个 socket；group 必须已 Start（否则是编程错误，LOG_FATAL）。
     RUdpServer(EventLoopGroup& group,
                const RUdpEndpoint& endpoint,
                RUdpServerOptions options,
                IConnectionHandler& handler);
+    // base 版：workers 非空时 socket 建在 workers 的 loop 上（reuse_port 时每个 worker 一个），空则只在 base 上一个；
+    // base 要求 driven_by_caller（或 group 里的 loop）。
+    RUdpServer(EventLoop& base,
+               const RUdpEndpoint& endpoint,
+               RUdpServerOptions options,
+               IConnectionHandler& handler,
+               EventLoopGroup* workers = nullptr);
     ~RUdpServer() override;
 
     RUdpServer(const RUdpServer&) = delete;

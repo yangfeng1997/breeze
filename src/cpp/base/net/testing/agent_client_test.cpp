@@ -4,6 +4,7 @@
 //
 // 无测试框架依赖：失败即 abort，并发用例带超时。
 
+#include "base/net/loop/group_access.h"
 #include "base/net/agent/agent_client.h"
 #include "base/net/agent/agent_server.h"
 #include "base/net/agent/route_table.h"
@@ -53,7 +54,7 @@ struct AppEnv
             const std::lock_guard lk(mu);
             failures.emplace_back(e, retry);
         };
-        client = std::make_unique<AgentClient>(group, ep, std::move(o), rec);
+        client = std::make_unique<AgentClient>(GroupAccess::LoopAt(group, 0), ep, std::move(o), rec);
     }
     std::vector<std::pair<int, bool>> Failures()
     {
@@ -220,7 +221,7 @@ void TestNegotiationOutcomes()
         EventLoopGroup g(EventLoopGroupOptions{1, 16});
         CHECK(g.Start() == 0);
         EventRecorder rec;
-        AgentClient tcp(g, *Endpoint::Tcp("127.0.0.1", 1), Opts("tcp"), rec);
+        AgentClient tcp(GroupAccess::LoopAt(g, 0), *Endpoint::Tcp("127.0.0.1", 1), Opts("tcp"), rec);
         CHECK(tcp.Start() == EPROTONOSUPPORT);
         CHECK(env.server->stats().opened == 0 && env.server->stats().rejected == 0);
     }
@@ -826,22 +827,6 @@ void TestHandshakeTimeout()
     release.store(true);
 }
 
-// AgentServer 要求 group 只有一个 loop（路由器是单线程的）。
-void TestAgentServerRequiresSingleLoop()
-{
-    LeakCheck leak;
-    TempDir dir;
-    StaticRouteTable table;
-    EventLoopGroup two(EventLoopGroupOptions{2, 16});
-    CHECK(two.Start() == 0);
-    AgentServer bad(two, dir.Unix("a.sock"), table);
-    CHECK(bad.Start() == EINVAL);
-    EventLoopGroup one(EventLoopGroupOptions{1, 16});
-    CHECK(one.Start() == 0);
-    AgentServer good(one, dir.Unix("b.sock"), table);
-    CHECK(good.Start() == 0);
-}
-
 // Agent 把"保留着的"内存还给我们（resumed = 1）但它校验不过（环被写坏）：不是不可重试的配置错误，下一次 Attach 自动带
 // discard_retained 丢弃重建；丢弃只用这一次，之后的 Attach 不再带。
 void TestResumedMemoryInvalidTriggersDiscard()
@@ -1077,7 +1062,7 @@ void TestNoCallbacksAfterClientDestroyed()
             auto rec = std::make_unique<EventRecorder>();
             // OnClosed 里睡一会儿：把"客户端析构返回时回调还在进行"这个窗口撑开（见 shm_transport_test 的同名用例）。
             rec->on_closed = [](IConnection&, CloseReason) { std::this_thread::sleep_for(30ms); };
-            auto client = std::make_unique<AgentClient>(group, env.ep, Opts("life", tr), *rec);
+            auto client = std::make_unique<AgentClient>(GroupAccess::LoopAt(group, 0), env.ep, Opts("life", tr), *rec);
             CHECK(client->Start() == 0);
             CHECK(WaitUntil([&] { return client->link() != Link::kNone; }));
             CHECK(client->Send(Buf("x")) == SendResult::Ok);
@@ -1127,7 +1112,6 @@ int main()
     RUN(TestResumedMemoryInvalidTriggersDiscard);
     RUN(TestBackoffResetsAfterSuccess);
     RUN(TestHandshakeTimeout);
-    RUN(TestAgentServerRequiresSingleLoop);
     RUN(TestRapidStopStart);
     RUN(TestHostileReattachReplies);
     RUN(TestAgentEpochDoesNotRegressAcrossReattaches);

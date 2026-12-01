@@ -27,13 +27,7 @@ struct TcpClientOptions
 class TcpClient final : public StreamClient
 {
 public:
-    TcpClient(EventLoopGroup& group,
-              const TcpEndpoint& peer,
-              TcpClientOptions options,
-              ReconnectPolicy policy,
-              IConnectionHandler& handler,
-              const IFrameCodecFactory& factory);
-    // muduo 式：连接与重连定时器都在这个 loop 上（见 StreamClient）。
+    // 连接与重连定时器都在这个 loop 上（见 StreamClient）。
     TcpClient(EventLoop& loop,
               const TcpEndpoint& peer,
               TcpClientOptions options,

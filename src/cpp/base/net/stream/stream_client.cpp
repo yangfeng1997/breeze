@@ -59,17 +59,6 @@ void StreamClient::Impl::StopOnLoop()
     connector->Stop();
 }
 
-StreamClient::StreamClient(EventLoopGroup& group,
-                           const Endpoint& endpoint,
-                           StreamClientOptions options,
-                           ReconnectPolicy policy,
-                           IConnectionHandler& handler,
-                           const IFrameCodecFactory& factory)
-    : endpoint_(endpoint)
-    , impl_(std::make_shared<Impl>(LoopSource::Of(group), std::move(options), policy, handler, factory))
-{
-}
-
 StreamClient::StreamClient(EventLoop& loop,
                            const Endpoint& endpoint,
                            StreamClientOptions options,
@@ -130,12 +119,7 @@ int StreamClient::Start()
     if (m.options.tls && endpoint_.kind() != Endpoint::Kind::Tcp)
         return EPROTONOSUPPORT; // 层（TLS）只用于 TCP；UDS 上配了它不能静默忽略（options 第一次 Start 才移进 Connector）
     if (!m.src.Running())
-    {
-        // 回调里 Start()（文档允许）可能恰好撞上停机：返回 ESHUTDOWN，不是编程错误。
-        if (m.src.Stopping())
-            return ESHUTDOWN;
-        LOG_FATAL("StreamClient::Start 之前必须已 EventLoopGroup::Start() 成功 endpoint={}", endpoint_.ToString());
-    }
+        return ESHUTDOWN; // 回调里 Start()（文档允许）可能恰好撞上停机：返回 ESHUTDOWN，不是编程错误
     if (m.connector == nullptr)
     {
         if (m.options.connect_timeout.count() <= 0 || !m.policy.Valid())

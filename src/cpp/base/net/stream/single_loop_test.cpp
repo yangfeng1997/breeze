@@ -110,7 +110,7 @@ void TestBaseWithWorkers()
     CHECK(server.Start() == 0);
     std::thread loop_thread([&] { base.Run(); });
 
-    TcpClient client(clients, server.local_endpoint(), {}, ReconnectPolicy{}, cli, factory);
+    TcpClient client(GroupAccess::LoopAt(clients, 0), server.local_endpoint(), {}, ReconnectPolicy{}, cli, factory);
     CHECK(client.Start() == 0);
     const ConnectionHandle ch = cli.WaitConnected(0);
     CHECK(client.Send(Buf("hi")) == SendResult::Ok);

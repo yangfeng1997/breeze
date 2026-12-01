@@ -25,6 +25,7 @@
 #include "base/net/codec/codec_host_interface.h"
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
+#include "base/net/loop/group_access.h"
 #include "base/net/stream/stream_client.h"
 #include "base/net/stream/stream_server.h"
 #include "base/net/testing/fake_layer_test_util.h"
@@ -493,7 +494,7 @@ void TestLayeredClientEchoes()
     LServer s;
     LClient cl;
     {
-        StreamClient c(cl.group, s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, *cl.codec);
+        StreamClient c(GroupAccess::LoopAt(cl.group, 0), s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, *cl.codec);
         CHECK(c.Start() == 0);
         cl.rec.WaitConnected(0);
         CHECK(c.Send(Buf("ping")) == SendResult::Ok);
@@ -523,7 +524,7 @@ void TestLayeredClientHandshakeFailureBacksOff()
         fails.emplace_back(e, retry);
     };
     {
-        StreamClient c(cl.group, s.server.endpoint(), std::move(co), ReconnectPolicy{40ms, 400ms, 2.0, 0.0}, cl.rec, *cl.codec);
+        StreamClient c(GroupAccess::LoopAt(cl.group, 0), s.server.endpoint(), std::move(co), ReconnectPolicy{40ms, 400ms, 2.0, 0.0}, cl.rec, *cl.codec);
         CHECK(c.Start() == 0);
         CHECK(WaitUntil(
             [&]
@@ -587,7 +588,7 @@ void TestClientLayerAndCodecHandshakeEndToEnd()
     LServer s(FakeLayerMode::Normal, 0, std::make_unique<HelloCodecFactory>(true, HelloMode::Normal));
     LClient cl(std::make_unique<HelloCodecFactory>(false, HelloMode::Normal));
     {
-        StreamClient c(cl.group, s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, *cl.codec);
+        StreamClient c(GroupAccess::LoopAt(cl.group, 0), s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, *cl.codec);
         CHECK(c.Start() == 0);
         cl.rec.WaitConnected(0);
         s.rec.WaitConnected(0);
@@ -715,7 +716,7 @@ void TestLayerOnUdsIsRejected()
     {
         StreamClientOptions co;
         co.tls = layer;
-        StreamClient client(group, dir.Unix("c.sock"), std::move(co), FastPolicy(), rec, codec);
+        StreamClient client(GroupAccess::LoopAt(group, 0), dir.Unix("c.sock"), std::move(co), FastPolicy(), rec, codec);
         CHECK(client.Start() == EPROTONOSUPPORT);
     }
     CHECK(layer->counters.created == 0);

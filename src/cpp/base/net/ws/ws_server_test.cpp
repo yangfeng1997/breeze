@@ -168,7 +168,7 @@ void TestCloseGracefullyInsideOnConnected()
         WsClientSide cs;
         cs.rec.on_connected = [](IConnection& c) { c.CloseGracefully(2s); };
         {
-            StreamClient c(cs.group, s.ep(), {}, FastPolicy(), cs.rec, cs.factory);
+            StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), {}, FastPolicy(), cs.rec, cs.factory);
             CHECK(c.Start() == 0);
             // 客户端的 Close(1001) 到了服务端：服务端回显并带 1001 通知业务
             const auto sc = s.rec.WaitClosed(0);
@@ -497,7 +497,7 @@ void TestLibraryClientEchoes()
     co.max_message_bytes = 1 << 20;
     WsClientSide cs(co);
     {
-        StreamClient c(cs.group, s.ep(), {}, FastPolicy(), cs.rec, cs.factory);
+        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), {}, FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         CHECK(c.handle().valid());
@@ -526,7 +526,7 @@ void TestLibraryClientGracefulClose()
     WsClientSide cs;
     cs.rec.on_message = [](IConnection& c, std::string_view) { c.CloseGracefully(2s); };
     {
-        StreamClient c(cs.group, s.ep(), {}, FastPolicy(), cs.rec, cs.factory);
+        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), {}, FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         CHECK(c.Send(Buf("trigger")) == SendResult::Ok); // 服务端回显 → 客户端 on_message → CloseGracefully
@@ -556,7 +556,7 @@ void TestLibraryClientRetriesAfterRejection()
         fails.emplace_back(e, retry);
     };
     {
-        StreamClient c(cs.group, s.ep(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), std::move(co), FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         CHECK(WaitUntil(
             [&]
@@ -624,7 +624,7 @@ void TestBatchedSendsFromLibraryClientAreMasked()
     co.max_message_bytes = 1 << 20;
     WsClientSide cs(co);
     {
-        StreamClient c(cs.group, s.ep(), StreamClientOptions{}, FastPolicy(), cs.rec, cs.factory);
+        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), StreamClientOptions{}, FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         EventLoop& loop = GroupAccess::LoopAt(cs.group, 0);
@@ -674,7 +674,7 @@ void TestWsOverStreamLayer()
     StreamClientOptions sco;
     sco.tls = layer;
     {
-        StreamClient c(cs.group, s.ep(), std::move(sco), FastPolicy(), cs.rec, cs.factory);
+        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), std::move(sco), FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         std::size_t sent = 0;

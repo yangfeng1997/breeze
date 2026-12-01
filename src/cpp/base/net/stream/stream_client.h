@@ -50,15 +50,8 @@ struct StreamClientOptions
 class StreamClient : public INetClient
 {
 public:
-    // group 版：固定在第一次 Start 时从 group 里选定的一个 loop 上，group 必须已 Start（否则是编程错误，LOG_FATAL）。
-    StreamClient(EventLoopGroup& group,
-                 const Endpoint& endpoint,
-                 StreamClientOptions options,
-                 ReconnectPolicy policy,
-                 IConnectionHandler& handler,
-                 const IFrameCodecFactory& factory);
-    // muduo 式：连接与重连定时器都在这个 loop 上（跑在用户自己的线程里，要求 driven_by_caller），Start 可以在 Run 之前调用；
-    // 客户端只有一两条连接，没有 workers。停机用 EventLoop::Shutdown。
+    // 连接与重连定时器都在这个 loop 上（用户自己驱动的 loop 要求 driven_by_caller；group 里的 loop 也行），Start 可以在 Run 之前调用。
+    // 客户端只有一两条连接，只需要一个 loop。停机用 EventLoop::Shutdown（或所属 group 的 Shutdown）。
     StreamClient(EventLoop& loop,
                  const Endpoint& endpoint,
                  StreamClientOptions options,

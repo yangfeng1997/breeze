@@ -2,8 +2,9 @@
 // 消息交给 AgentRouter 解析信封、核对身份、判过期、查路由表、转发（见 agent_router.h）。
 // 实现 INetServer：NetModule 经它持有，随模块启停。设计见 docs/共享内存IPC设计.md §6.1 / §10。
 //
-// **EventLoopGroup 只能有一个 loop（io_threads = 1）**：路由器与路由表是单线程访问的，通道、握手、仅 UDS 的连接、
-// 以及 Agent 之间的链路（用 router() 当 IConnectionHandler）的回调都必须在同一个线程上。Start 在 group 有多个 loop 时返回 EINVAL。
+// **只用一个 EventLoop**：路由器与路由表是单线程访问的，通道、握手、仅 UDS 的连接、
+// 以及 Agent 之间的链路（用 router() 当 IConnectionHandler）的回调都必须在这个 loop 的线程上——链路的 TcpServer / TcpClient
+// 也要接在同一个 loop 上、不带 workers。
 // Agent 之间的链路用 router() 当处理器接进来（NetModule::AddIoServer / AddIoClient），再把"远端 Node 经哪条链路"登记进路由表。
 
 #pragma once
@@ -37,10 +38,10 @@ class AgentServer final : public INetServer
 {
 public:
     // table 只持引用，要比本对象活得久；只在路由器所在的 loop 线程上访问。
-    AgentServer(EventLoopGroup& group, const Endpoint& endpoint, RouteTable& table, AgentServerOptions options = {});
+    AgentServer(EventLoop& loop, const Endpoint& endpoint, RouteTable& table, AgentServerOptions options = {});
     ~AgentServer() override;
 
-    // 0 = 成功；EINVAL = group 有多个 loop；其余见 ShmChannelServer::Start。
+    // 0 = 成功；其余见 ShmChannelServer::Start。
     [[nodiscard]] int Start() override;
     void Stop() override { server_.Stop(); }
     const Endpoint& endpoint() const noexcept override { return server_.endpoint(); }
@@ -49,7 +50,6 @@ public:
     ShmServerStats shm_stats() const noexcept { return server_.stats(); }
 
 private:
-    EventLoopGroup& group_;
     LengthPrefixCodecFactory default_codec_;
     const IFrameCodecFactory* codec_;
     ConnectionOptions connection_;

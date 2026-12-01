@@ -23,6 +23,7 @@
 #include "base/net/codec/codec_host_interface.h"
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
+#include "base/net/loop/group_access.h"
 #include "base/net/stream/stream_client.h"
 #include "base/net/stream/stream_server.h"
 #include "base/net/testing/hello_codec_test_util.h"
@@ -234,7 +235,7 @@ void TestClientHandshakeThenEcho()
     Server s(Mode::Normal);
     ClientSide cs;
     {
-        StreamClient c(cs.group, s.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
+        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         CHECK(c.handle().valid()); // 句柄在握手完成、OnConnected 之前发布
@@ -267,7 +268,7 @@ void TestClientHandshakeFailureBacksOffAndRetries()
         fails.emplace_back(e, retry);
     };
     {
-        StreamClient c(cs.group, s.server.endpoint(), std::move(co), ReconnectPolicy{40ms, 400ms, 2.0, 0.0}, cs.rec, cs.factory);
+        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.server.endpoint(), std::move(co), ReconnectPolicy{40ms, 400ms, 2.0, 0.0}, cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         CHECK(WaitUntil(
             [&]
@@ -300,7 +301,7 @@ void TestStopDuringHandshake()
     co.on_connect_failed = [&](int, bool) noexcept { failures.fetch_add(1); };
     const auto t0 = std::chrono::steady_clock::now();
     {
-        StreamClient c(cs.group, s.server.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.server.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         CHECK(WaitUntil([&] { return cs.group.GetStats().handshaking_connections == 1; }));
         c.Stop();

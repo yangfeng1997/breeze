@@ -10,9 +10,10 @@ import "options.proto";
 
 message NetConfig {
   // ---- IO 线程与连接容量 ----
-  // IO 线程数（每个线程一个 EventLoop）。
-  uint32 io_threads = 1 [(config.default) = "4", (config.range) = {min: 1, max: 256}];
-  // 每个 loop 的连接数上限，连接表按它预分配（每槽约 90 字节）。所有 loop 都满了就拒绝新连接。
+  // worker 线程数（muduo 的 setThreadNum，每个线程一个 EventLoop），不含 base 线程：
+  // 进程总有一个 base 线程（accept、客户端连接、Agent）；0 = 所有 IO 都在 base 上，N > 0 = 服务端接受的新连接分发到 N 个 worker。
+  uint32 io_threads = 1 [(config.default) = "4", (config.range) = {min: 0, max: 256}];
+  // base 与每个 worker 的连接数上限，连接表按它预分配（每槽约 90 字节）。所有 loop 都满了就拒绝新连接。
   uint32 max_connections_per_loop = 2 [(config.default) = "65536", (config.range) = {min: 1, max: 1048576}];
 
   // ---- 每连接 ----

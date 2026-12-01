@@ -20,6 +20,7 @@
 #include "base/net/loop/channel.h"
 #include "base/net/loop/poller.h"
 #include "base/net/loop/group_access.h"
+#include "base/net/stream/internal/loop_source.h"
 #include "base/net/agent/shm/shm_protocol.h"
 #include "base/net/stream/internal/acceptor.h"
 #include "base/net/stream/internal/fd_passing.h"
@@ -92,8 +93,8 @@ struct UdsRegistry final : IConnectionHandler
 
 struct ShmChannelServer::Impl
 {
-    Impl(EventLoopGroup& g, Endpoint ep, ShmServerOptions o, ShmChannelHandler& h, ShmUdsDataPath p)
-        : group(g)
+    Impl(LoopSource s, Endpoint ep, ShmServerOptions o, ShmChannelHandler& h, ShmUdsDataPath p)
+        : src(s)
         , endpoint(std::move(ep))
         , options(std::move(o))
         , handler(h)
@@ -104,7 +105,7 @@ struct ShmChannelServer::Impl
     }
     ~Impl();
 
-    EventLoopGroup& group;
+    LoopSource src;
     Endpoint endpoint;
     ShmServerOptions options;
     ShmChannelHandler& handler;
@@ -1312,20 +1313,20 @@ void ShmServerSession::RunReadable()
 
 // ---- ShmChannelServer ----
 
-ShmChannelServer::ShmChannelServer(EventLoopGroup& group,
+ShmChannelServer::ShmChannelServer(EventLoop& loop,
                                    const Endpoint& endpoint,
                                    ShmServerOptions options,
                                    ShmChannelHandler& handler,
                                    ShmUdsDataPath uds)
     : endpoint_(endpoint)
-    , impl_(std::make_unique<Impl>(group, endpoint, std::move(options), handler, uds))
+    , impl_(std::make_unique<Impl>(LoopSource::Of(loop), endpoint, std::move(options), handler, uds))
 {
 }
 
 ShmChannelServer::~ShmChannelServer()
 {
     Impl& m = *impl_;
-    if (m.loop != nullptr && m.group.running())
+    if (m.loop != nullptr && m.src.Running())
     {
         // 同步停：不然 Stop 投递的任务可能在本对象销毁之后才在 loop 上跑。
         (void)m.loop->CallSync(
@@ -1352,16 +1353,12 @@ int ShmChannelServer::Start()
     Impl& m = *impl_;
     if (m.endpoint.kind() != Endpoint::Kind::Unix && m.endpoint.kind() != Endpoint::Kind::UnixAbstract)
         return EPROTONOSUPPORT; // fd 只能经 UDS 传递
-    if (!m.group.running())
-    {
-        if (m.group.stopping())
-            return ESHUTDOWN;
-        LOG_FATAL("ShmChannelServer::Start 之前必须已 EventLoopGroup::Start() 成功 endpoint={}", m.endpoint.ToString());
-    }
+    if (!m.src.Running())
+        return ESHUTDOWN;
     if (m.acceptor)
         LOG_FATAL("ShmChannelServer 重复 Start endpoint={}", m.endpoint.ToString());
 
-    m.loop = &GroupAccess::PickLoop(m.group);
+    m.loop = &m.src.PickControlLoop();
     m.acceptor = std::make_unique<Acceptor>(*m.loop,
                                             m.endpoint,
                                             [&m](UniqueFd fd, std::optional<Endpoint> peer)

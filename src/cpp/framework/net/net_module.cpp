@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstring>
 #include <optional>
+#include <thread>
 
 #include "base/logger/logger_macros.h"
 #include "base/net/ws/ws_codec.h"
@@ -77,8 +78,8 @@ std::expected<ParsedEndpoint, Error> ParseEndpoint(std::string_view text)
 NetModuleOptions NetModuleOptionsFrom(const config::NetConfig& c)
 {
     NetModuleOptions o;
-    o.group.io_threads = c.ioThreads;
-    o.group.max_connections_per_loop = c.maxConnectionsPerLoop;
+    o.io_threads = c.ioThreads;
+    o.max_connections_per_loop = c.maxConnectionsPerLoop;
     o.rudp_reuse_port = c.rudpReusePort;
     o.connection.high_water_mark = c.highWaterMarkBytes;
     o.connection.idle_timeout = std::chrono::milliseconds(c.idleTimeoutMs);
@@ -130,7 +131,15 @@ NetModule::NetModule(App& app, NetModuleOptions options)
 {
 }
 
-NetModule::~NetModule() = default;
+NetModule::~NetModule()
+{
+    // 兜底：没 Stop 过就直接停 base 线程（不排空）；workers_ 的析构自己兜底。server / client 随后销毁时 loop 已停。
+    if (base_thread_.Joinable())
+    {
+        base_.Quit();
+        base_thread_.Join();
+    }
+}
 
 std::vector<std::string_view> NetModule::DependsOn() const
 {
@@ -166,11 +175,20 @@ std::expected<void, Error> NetModule::Init()
                         fmt::format("net: TLS 客户端上下文创建失败（{}）：{}", options_.tls.server_name, err));
     }
     executor_.SetLimits(options_.inbound);
-    group_ = std::make_unique<EventLoopGroup>(options_.group);
+    EventLoopOptions lo;
+    lo.max_connections = options_.max_connections_per_loop;
+    lo.driven_by_caller = true; // 在 base_thread_ 里 Run；连接才有可以跨线程 Send 的句柄
+    if (const int e = base_.Init(lo); e != 0)
+        return Fail(Errc::Module,
+                    fmt::format("net: 创建 base loop 失败（max_connections_per_loop={}）: {}",
+                                options_.max_connections_per_loop,
+                                std::strerror(e)));
+    if (options_.io_threads > 0)
+        workers_ = std::make_unique<EventLoopGroup>(EventLoopGroupOptions{options_.io_threads, options_.max_connections_per_loop});
     phase_ = Phase::Inited;
-    LOG_INFO("net ready io_threads={} max_connections_per_loop={} wake_budget={}",
-             options_.group.io_threads,
-             options_.group.max_connections_per_loop,
+    LOG_INFO("net ready io_threads={}（worker 数，0 = 全在 base 上） max_connections_per_loop={} wake_budget={}",
+             options_.io_threads,
+             options_.max_connections_per_loop,
              options_.wake_budget);
     return {};
 }
@@ -280,8 +298,10 @@ INetServer* NetModule::MakeStreamServer(const std::optional<TcpEndpoint>& tcp,
                                         const std::optional<UdsEndpoint>& uds,
                                         IConnectionHandler& handler,
                                         const IFrameCodecFactory& factory,
-                                        StreamServerOptions options)
+                                        StreamServerOptions options,
+                                        bool base_only)
 {
+    EventLoopGroup* workers = base_only ? nullptr : workers_.get();
     if (tcp)
     {
         TcpServerOptions o;
@@ -290,7 +310,7 @@ INetServer* NetModule::MakeStreamServer(const std::optional<TcpEndpoint>& tcp,
         o.tls = std::move(options.tls);
         o.accept_filter = std::move(options.accept_filter);
         o.backlog = options.backlog;
-        servers_.push_back(std::make_unique<TcpServer>(*group_, *tcp, std::move(o), handler, factory));
+        servers_.push_back(std::make_unique<TcpServer>(base_, *tcp, std::move(o), handler, factory, workers));
     }
     else
     {
@@ -299,7 +319,7 @@ INetServer* NetModule::MakeStreamServer(const std::optional<TcpEndpoint>& tcp,
         o.connection = options.connection;
         o.accept_filter = std::move(options.accept_filter);
         o.backlog = options.backlog;
-        servers_.push_back(std::make_unique<UdsServer>(*group_, *uds, std::move(o), handler, factory));
+        servers_.push_back(std::make_unique<UdsServer>(base_, *uds, std::move(o), handler, factory, workers));
     }
     return servers_.back().get();
 }
@@ -408,7 +428,7 @@ INetClient* NetModule::MakeStreamClient(const std::optional<TcpEndpoint>& tcp,
         o.tls = std::move(options.tls);
         o.connect_timeout = options.connect_timeout;
         o.on_connect_failed = std::move(options.on_connect_failed);
-        clients_.push_back(std::make_unique<TcpClient>(*group_, *tcp, std::move(o), policy, handler, factory));
+        clients_.push_back(std::make_unique<TcpClient>(base_, *tcp, std::move(o), policy, handler, factory));
     }
     else
     {
@@ -417,7 +437,7 @@ INetClient* NetModule::MakeStreamClient(const std::optional<TcpEndpoint>& tcp,
         o.connection = options.connection;
         o.connect_timeout = options.connect_timeout;
         o.on_connect_failed = std::move(options.on_connect_failed);
-        clients_.push_back(std::make_unique<UdsClient>(*group_, *uds, std::move(o), policy, handler, factory));
+        clients_.push_back(std::make_unique<UdsClient>(base_, *uds, std::move(o), policy, handler, factory));
     }
     return clients_.back().get();
 }
@@ -461,7 +481,7 @@ std::expected<agent::AgentClient*, Error> NetModule::AddAgentClient(std::string_
         { LOG_WARN("net: 连本机 Agent {} 失败: {} 重试={}", target, std::strerror(e), will_retry); };
     }
     IConnectionHandler& wrapped = executor_.Wrap(handler);
-    auto client = std::make_unique<agent::AgentClient>(*group_, *ep, std::move(options), wrapped);
+    auto client = std::make_unique<agent::AgentClient>(base_, *ep, std::move(options), wrapped);
     agent::AgentClient* raw = client.get();
     clients_.push_back(std::move(client));
     return raw;
@@ -480,18 +500,12 @@ std::expected<agent::AgentServer*, Error> NetModule::AddAgentServer(std::string_
 {
     if (auto r = CheckPhase("AddAgentServer"); !r)
         return std::unexpected(r.error());
-    if (options_.group.io_threads != 1)
-        return Fail(
-            Errc::Module,
-            fmt::format(
-                "net: AddAgentServer 要求 net.io_threads = 1（Agent 的路由器与路由表是单线程访问的），当前是 {}",
-                options_.group.io_threads));
     const auto ep = Endpoint::Parse(endpoint);
     if (!ep || (ep->kind() != Endpoint::Kind::Unix && ep->kind() != Endpoint::Kind::UnixAbstract))
         return Fail(
             Errc::Module,
             fmt::format("net: Agent 监听端点 '{}' 不合法（必须是 unix:///path 或 unix-abstract://name）", endpoint));
-    auto server = std::make_unique<agent::AgentServer>(*group_, *ep, table, std::move(options));
+    auto server = std::make_unique<agent::AgentServer>(base_, *ep, table, std::move(options)); // 路由器单线程：只在 base 上
     agent::AgentServer* raw = server.get();
     servers_.push_back(std::move(server));
     return raw;
@@ -522,7 +536,7 @@ std::expected<INetServer*, Error> NetModule::AddIoServer(std::string_view endpoi
     so.connection = options_.connection;
     so.tcp = options_.tcp;
     so.tls = parsed->tls ? tls_server_ : nullptr;
-    return MakeStreamServer(tcp, uds, handler, factory, std::move(so));
+    return MakeStreamServer(tcp, uds, handler, factory, std::move(so), /*base_only=*/true); // handler 是单线程的路由器
 }
 
 std::expected<INetClient*, Error> NetModule::AddIoClient(std::string_view endpoint,
@@ -573,7 +587,7 @@ std::expected<RUdpServer*, Error> NetModule::AddRUdpServer(const RUdpEndpoint& e
         return Fail(Errc::Module,
                     fmt::format("net: rudp 服务端 {} 的传输参数不合法（见 RUdpOptions::Valid）", endpoint.ToString()));
     IConnectionHandler& wrapped = executor_.Wrap(handler);
-    auto server = std::make_unique<RUdpServer>(*group_, endpoint, std::move(options), wrapped);
+    auto server = std::make_unique<RUdpServer>(base_, endpoint, std::move(options), wrapped, workers_.get());
     RUdpServer* raw = server.get();
     servers_.push_back(std::move(server));
     return raw;
@@ -597,13 +611,14 @@ std::expected<RUdpClient*, Error> NetModule::AddRUdpClient(const RUdpEndpoint& s
         return Fail(Errc::Module,
                     fmt::format("net: rudp 客户端 {} 的传输参数不合法（见 RUdpOptions::Valid）", server.ToString()));
     IConnectionHandler& wrapped = executor_.Wrap(handler);
-    auto client = std::make_unique<RUdpClient>(*group_, server, std::move(options), wrapped);
+    auto client = std::make_unique<RUdpClient>(base_, server, std::move(options), wrapped);
     RUdpClient* raw = client.get();
     rudp_clients_.push_back(std::move(client));
     return raw;
 }
 
-// Module::Start 的约定：返回错误的模块必须自清理。已启动的 server / client 先停，再 Shutdown group。
+// Module::Start 的约定：返回错误的模块必须自清理。已启动的 server / client 先停，再 Shutdown workers（base 线程还没起，
+// 失败路径都发生在它之前）。
 void NetModule::Rollback()
 {
     for (auto& s : servers_)
@@ -612,7 +627,8 @@ void NetModule::Rollback()
         c->Stop();
     for (auto& c : rudp_clients_)
         c->Stop(); // 业务可能已经 Start 过（Start 之后装配的话）；没 Start 过是空操作
-    group_->Shutdown(std::chrono::milliseconds::zero());
+    if (workers_)
+        workers_->Shutdown(std::chrono::milliseconds::zero());
     phase_ = Phase::ShutDown;
 }
 
@@ -620,12 +636,15 @@ std::expected<void, Error> NetModule::Start()
 {
     if (phase_ != Phase::Inited)
         return Fail(Errc::Phase, "net: Start 之前必须先 Init");
-    if (const int e = group_->Start(); e != 0)
-        return Fail(Errc::Module,
-                    fmt::format("net: 启动 EventLoopGroup 失败（io_threads={} max_connections_per_loop={}）: {}",
-                                options_.group.io_threads,
-                                options_.group.max_connections_per_loop,
-                                std::strerror(e)));
+    if (workers_)
+    {
+        if (const int e = workers_->Start(); e != 0)
+            return Fail(Errc::Module,
+                        fmt::format("net: 启动 worker 线程失败（io_threads={} max_connections_per_loop={}）: {}",
+                                    options_.io_threads,
+                                    options_.max_connections_per_loop,
+                                    std::strerror(e)));
+    }
     for (auto& s : servers_)
     {
         if (const int e = s->Start(); e != 0)
@@ -646,11 +665,34 @@ std::expected<void, Error> NetModule::Start()
             return Fail(Errc::Module, msg);
         }
     }
+    // 最后起 base 线程：Start 都是在 loop 还没运行时做的（调用线程里 bind、登记投给 loop），之前到达的连接在内核 backlog 里排着。
+    base_done_.store(false, std::memory_order_relaxed);
+    if (const int e = base_thread_.Start(
+            [this]
+            {
+                base_.Run();
+                base_done_.store(true, std::memory_order_release);
+            },
+            "net-base");
+        e != 0)
+    {
+        Rollback();
+        return Fail(Errc::Module, fmt::format("net: 启动 base 线程失败: {}", std::strerror(e)));
+    }
+    started_.store(true, std::memory_order_release);
     phase_ = Phase::Started;
     return {};
 }
 
 bool NetModule::Wake() { return executor_.Drain(options_.wake_budget); }
+
+NetStats NetModule::GetStats()
+{
+    NetStats out = workers_ ? workers_->GetStats() : NetStats{};
+    out.connections += base_.table().Live();
+    base_.stats().AddTo(out);
+    return out;
+}
 
 std::expected<void, Error> NetModule::ReloadTls()
 {
@@ -690,7 +732,25 @@ void NetModule::Stop()
     phase_ = Phase::ShutDown;
     // 等连接关闭期间继续消费事件：连接进入优雅关闭后暂停读不再生效（要读到对端的 FIN 与最后几条消息），
     // 对端还在灌数据的话，主线程只阻塞等着，事件就无界地堆在队列里。
-    group_->Shutdown(options_.shutdown_deadline, [this] { return executor_.Drain(options_.wake_budget); });
+    const auto idle = [this] { return executor_.Drain(options_.wake_budget); };
+    // 先让 base 停 accept 与重连（它在自己的线程里排空，排空后自己 Quit），再阻塞等 workers 排空。
+    base_.Shutdown(options_.shutdown_deadline);
+    if (workers_)
+    {
+        // base 的 Acceptor 停下之后才能停 workers，否则 base 还在接、往已经退出的 worker 投新连接，那条连接就没人服务了。
+        while (!base_.shutdown_started())
+        {
+            if (!idle())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        workers_->Shutdown(options_.shutdown_deadline, idle);
+    }
+    while (!base_done_.load(std::memory_order_acquire)) // base 的 Run 返回之前同样要继续消费事件
+    {
+        if (!idle())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    base_thread_.Join();
     // IO 线程都已 join，不会再有新事件；把剩下的（含每条连接的 OnClosed）交给业务。
     while (executor_.Drain(options_.wake_budget))
     {

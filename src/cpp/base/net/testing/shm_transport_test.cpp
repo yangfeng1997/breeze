@@ -10,6 +10,7 @@
 
 #include <initializer_list>
 
+#include "base/net/loop/group_access.h"
 #include "base/net/testing/shm_channel_test_util.h"
 
 using namespace shmtest;
@@ -335,7 +336,7 @@ void TestNoCallbacksAfterServerDestroyed()
         ShmUdsDataPath path;
         path.handler = recorder.get();
         path.factory = codec.get();
-        auto server = std::make_unique<ShmChannelServer>(group, ep, NoRetention(), shm_handler, path);
+        auto server = std::make_unique<ShmChannelServer>(GroupAccess::LoopAt(group, 0), ep, NoRetention(), shm_handler, path);
         CHECK(server->Start() == 0);
         std::vector<RawConn> peers;
         for (int i = 0; i < 5; ++i)

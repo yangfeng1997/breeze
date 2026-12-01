@@ -46,6 +46,7 @@
 #include "base/net/connection/connection_interface.h"
 #include "base/net/endpoint/endpoint.h"
 #include "base/net/loop/event_loop_group.h"
+#include "base/net/loop/group_access.h"
 #include "base/net/agent/shm/shm_channel_server.h"
 #include "base/net/stream/reconnect_policy.h"
 #include "base/net/uds/uds_client.h"
@@ -388,7 +389,7 @@ int RunAgent(const Args& a)
     StaticRouteTable table;
     AgentServerOptions o;
     o.connection = BenchConnection();
-    AgentServer server(group, *ep, table, std::move(o));
+    AgentServer server(GroupAccess::LoopAt(group, 0), *ep, table, std::move(o));
     if (const int e = server.Start(); e != 0)
         Die(std::string("AgentServer 启动失败: ") + std::strerror(e));
     std::printf("READY\n");
@@ -418,7 +419,7 @@ int RunShmEcho(const Args& a)
     EventLoopGroup group(EventLoopGroupOptions{1, 16});
     if (group.Start() != 0)
         Die("EventLoopGroup 启动失败");
-    ShmChannelServer server(group, *ep, ShmServerOptions{}, handler);
+    ShmChannelServer server(GroupAccess::LoopAt(group, 0), *ep, ShmServerOptions{}, handler);
     if (const int e = server.Start(); e != 0)
         Die(std::string("ShmChannelServer 启动失败: ") + std::strerror(e));
     std::printf("READY\n");
@@ -487,7 +488,7 @@ int RunDrive(const Args& a)
             Die("--listen 不是合法的 UDS 端点");
         UdsClientOptions o;
         o.connection = BenchConnection();
-        client = std::make_unique<UdsClient>(group, *ep, std::move(o), ReconnectPolicy{20ms, 200ms, 2.0, 0.0}, handler, codec);
+        client = std::make_unique<UdsClient>(GroupAccess::LoopAt(group, 0), *ep, std::move(o), ReconnectPolicy{20ms, 200ms, 2.0, 0.0}, handler, codec);
     }
     else
     {
@@ -496,7 +497,7 @@ int RunDrive(const Args& a)
             Die("--agent 不是合法端点");
         Args t = a;
         t.kv["transport"] = mode == "agent-uds" ? "uds" : "shm"; // shm 与 agent-shm 都是共享内存
-        client = std::make_unique<AgentClient>(group, *ep, ClientOptions(t, kDriverNode, codec), handler);
+        client = std::make_unique<AgentClient>(GroupAccess::LoopAt(group, 0), *ep, ClientOptions(t, kDriverNode, codec), handler);
     }
     if (client->Start() != 0)
         Die("客户端启动失败");

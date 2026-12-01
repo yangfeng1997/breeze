@@ -453,13 +453,13 @@ void TestStartAndConnectErrors()
     EchoHandler handler;
 
     // fd 只能经 UDS 传：TCP 端点不收。
-    ShmChannelServer tcp_server(group, *Endpoint::Tcp("127.0.0.1", 0), {}, handler);
+    ShmChannelServer tcp_server(GroupAccess::LoopAt(group, 0), *Endpoint::Tcp("127.0.0.1", 0), {}, handler);
     CHECK(tcp_server.Start() == EPROTONOSUPPORT);
 
     const Endpoint ep = dir.Unix("a.sock");
-    ShmChannelServer first(group, ep, {}, handler);
+    ShmChannelServer first(GroupAccess::LoopAt(group, 0), ep, {}, handler);
     CHECK(first.Start() == 0);
-    ShmChannelServer second(group, ep, {}, handler);
+    ShmChannelServer second(GroupAccess::LoopAt(group, 0), ep, {}, handler);
     CHECK(second.Start() == EADDRINUSE); // 同一个路径已经有人在监听
 
     // 没人监听的路径。
@@ -737,7 +737,7 @@ int RunCrossProcess()
     EventLoopGroup group(EventLoopGroupOptions{1, 256});
     CHECK(group.Start() == 0);
     EchoHandler handler;
-    ShmChannelServer server(group, ep, NoRetention(), handler);
+    ShmChannelServer server(GroupAccess::LoopAt(group, 0), ep, NoRetention(), handler);
     CHECK(server.Start() == 0);
 
     Go(echo);

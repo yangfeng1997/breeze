@@ -53,7 +53,7 @@ struct RUdpClientOptions
 class RUdpClient final : public INetClient
 {
 public:
-    RUdpClient(EventLoopGroup& group,
+    RUdpClient(EventLoop& loop,
                const RUdpEndpoint& server,
                RUdpClientOptions options,
                IConnectionHandler& handler);

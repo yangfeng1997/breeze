@@ -48,6 +48,20 @@ struct LoopSource
     }
     // acceptor / connector 所在的 loop。
     EventLoop& PickControlLoop() const { return group != nullptr ? GroupAccess::PickLoop(*group) : *base; }
+    // 全部 io loop 的个数与第 i 个（rudp 的 reuse_port 每个 loop 一个 socket）：group 的全部 loop；base + workers 时是 workers 的
+    // 全部 loop；只有 base 时就是 base。
+    std::size_t IoLoopCount() const
+    {
+        if (group != nullptr)
+            return GroupAccess::LoopCount(*group);
+        return workers != nullptr ? GroupAccess::LoopCount(*workers) : 1;
+    }
+    EventLoop& IoLoopAt(std::size_t i) const
+    {
+        if (group != nullptr)
+            return GroupAccess::LoopAt(*group, i);
+        return workers != nullptr ? GroupAccess::LoopAt(*workers, i) : *base;
+    }
     // 新连接落在哪个 loop。
     EventLoop& PickIoLoop() const
     {

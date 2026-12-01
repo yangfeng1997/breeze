@@ -229,7 +229,7 @@ class ShmChannelServer
 {
 public:
     // uds：仅 UDS 的数据通道（见 ShmUdsDataPath）；不给就只支持共享内存。
-    ShmChannelServer(EventLoopGroup& group,
+    ShmChannelServer(EventLoop& loop,
                      const Endpoint& endpoint,
                      ShmServerOptions options,
                      ShmChannelHandler& handler,

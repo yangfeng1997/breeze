@@ -13,6 +13,7 @@
 #include <initializer_list>
 #include <type_traits>
 
+#include "base/net/loop/group_access.h"
 #include "base/net/testing/shm_channel_test_util.h"
 
 using namespace shmtest;
@@ -1123,7 +1124,7 @@ int AgentChild(const Endpoint& ep)
     EchoHandler handler;
     handler.use_inflight = true;
     handler.window_spin_us = 30; // 让 kill -9 大概率落进"处理到一半"的两个窗口
-    ShmChannelServer server(group, ep, Ret(), handler);
+    ShmChannelServer server(GroupAccess::LoopAt(group, 0), ep, Ret(), handler);
     if (server.Start() != 0)
         return 32;
     for (;;)
@@ -1175,7 +1176,7 @@ void RunAppKillScenario(const XprocChildren& c, const Endpoint& ep)
     EventLoopGroup group(EventLoopGroupOptions{1, 256});
     CHECK(group.Start() == 0);
     EchoHandler handler;
-    ShmChannelServer server(group, ep, Ret(), handler);
+    ShmChannelServer server(GroupAccess::LoopAt(group, 0), ep, Ret(), handler);
     CHECK(server.Start() == 0);
 
     Go(c.app_a);

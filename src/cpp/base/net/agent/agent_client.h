@@ -95,7 +95,7 @@ public:
         kUds,  // 仅 UDS
     };
 
-    AgentClient(EventLoopGroup& group, Endpoint endpoint, AgentClientOptions options, IConnectionHandler& handler);
+    AgentClient(EventLoop& loop, Endpoint endpoint, AgentClientOptions options, IConnectionHandler& handler);
     ~AgentClient() override;
 
     // INetClient。Start 只返回参数类错误（busid 不合法、端点不是 UDS、transport 不合法 → EINVAL / EPROTONOSUPPORT；

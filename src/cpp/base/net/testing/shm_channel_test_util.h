@@ -331,7 +331,7 @@ struct Env
             path.handler = &uds_events;
             path.factory = &uds_codec;
         }
-        server = std::make_unique<ShmChannelServer>(group, ep, std::move(opts), handler, path);
+        server = std::make_unique<ShmChannelServer>(GroupAccess::LoopAt(group, 0), ep, std::move(opts), handler, path);
         CHECK(server->Start() == 0);
     }
 

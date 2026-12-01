@@ -63,7 +63,7 @@ struct Env
         CHECK(t.has_value());
         o.ticket = *t;
         return std::make_unique<RUdpClient>(
-            group, *RUdpEndpoint::From(via != nullptr ? *via : server->endpoint()), std::move(o), rec);
+            GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(via != nullptr ? *via : server->endpoint()), std::move(o), rec);
     }
 
     // 建一个客户端并连上，返回时两端都已 OnConnected。
@@ -627,7 +627,7 @@ void TestShutdownWithLiveTraffic()
             RUdpClientOptions o;
             o.ticket = *server.IssueTicket(30s);
             clients.push_back(
-                std::make_unique<RUdpClient>(group, *RUdpEndpoint::From(server.endpoint()), std::move(o), cli));
+                std::make_unique<RUdpClient>(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(server.endpoint()), std::move(o), cli));
             CHECK(clients.back()->Start() == 0);
         }
         for (int i = 0; i < 8; ++i)
@@ -742,7 +742,7 @@ void TestSharesGroupWithTcp()
     TestClient tc(tcp.endpoint());
     RUdpClientOptions o;
     o.ticket = *rudp.IssueTicket(30s);
-    RUdpClient rc(group, *RUdpEndpoint::From(rudp.endpoint()), std::move(o), rudp_cli);
+    RUdpClient rc(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(rudp.endpoint()), std::move(o), rudp_cli);
     CHECK(rc.Start() == 0);
     rudp_cli.WaitConnected(0);
 

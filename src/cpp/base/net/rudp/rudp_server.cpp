@@ -16,6 +16,7 @@
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
 #include "base/net/loop/group_access.h"
+#include "base/net/stream/internal/loop_source.h"
 #include "base/net/rudp/internal/rudp_connection.h"
 #include "base/net/rudp/internal/ticket_table.h"
 #include "base/net/rudp/internal/udp_socket.h"
@@ -95,9 +96,9 @@ struct RUdpServer::Impl
 {
     struct Shard;
 
-    Impl(EventLoopGroup& g, Endpoint ep, RUdpServerOptions o, IConnectionHandler& h);
+    Impl(LoopSource s, Endpoint ep, RUdpServerOptions o, IConnectionHandler& h);
 
-    EventLoopGroup& group;
+    LoopSource src;
     Endpoint endpoint;
     RUdpServerOptions options;
     IConnectionHandler& handler;
@@ -165,8 +166,8 @@ struct RUdpServer::Impl::Shard final : IDatagramHandler, RUdpConnection::Owner
     void OnConnectionWake(RUdpConnection& conn) noexcept override;
 };
 
-RUdpServer::Impl::Impl(EventLoopGroup& g, Endpoint ep, RUdpServerOptions o, IConnectionHandler& h)
-    : group(g)
+RUdpServer::Impl::Impl(LoopSource s, Endpoint ep, RUdpServerOptions o, IConnectionHandler& h)
+    : src(s)
     , endpoint(std::move(ep))
     , options(std::move(o))
     , handler(h)
@@ -206,7 +207,7 @@ void RUdpServer::Impl::Rollback()
 
 int RUdpServer::Impl::Shard::Prepare(const Endpoint& local)
 {
-    if (!loop->accepting() || !server.group.running())
+    if (!loop->accepting() || !server.src.Running())
         return ESHUTDOWN;
     if (const int e = UdpSocket::PrepareServer(*loop, local, server.options.rudp, *this, socket, server.options.reuse_port);
         e != 0)
@@ -481,14 +482,24 @@ RUdpServer::RUdpServer(EventLoopGroup& group,
                        RUdpServerOptions options,
                        IConnectionHandler& handler)
     : endpoint_(endpoint.endpoint())
-    , impl_(std::make_unique<Impl>(group, endpoint.endpoint(), std::move(options), handler))
+    , impl_(std::make_unique<Impl>(LoopSource::Of(group), endpoint.endpoint(), std::move(options), handler))
+{
+}
+
+RUdpServer::RUdpServer(EventLoop& base,
+                       const RUdpEndpoint& endpoint,
+                       RUdpServerOptions options,
+                       IConnectionHandler& handler,
+                       EventLoopGroup* workers)
+    : endpoint_(endpoint.endpoint())
+    , impl_(std::make_unique<Impl>(LoopSource::Of(base, workers), endpoint.endpoint(), std::move(options), handler))
 {
 }
 
 RUdpServer::~RUdpServer()
 {
     Impl& m = *impl_;
-    if (m.shards.empty() || !m.group.running())
+    if (m.shards.empty() || !m.src.Running())
         return; // 没 Start 过；或 group 已 Shutdown：会话早已回收，停机钩子也处理过了
     m.accepting.store(false, std::memory_order_release);
     // 每个 loop 都先同步停收、关会话；排空前 Shard 不能销毁（连接的 Owner、定时器都指向它）。
@@ -516,9 +527,9 @@ int RUdpServer::Start()
     Impl& m = *impl_;
     if (!m.options.rudp.Valid())
         return EINVAL;
-    if (!m.group.running())
+    if (!m.src.Running())
     {
-        if (m.group.stopping())
+        if (m.src.Stopping())
             return ESHUTDOWN;
         LOG_FATAL("RUdpServer::Start 之前必须已 EventLoopGroup::Start() 成功 endpoint={}", m.endpoint.ToString());
     }
@@ -527,11 +538,11 @@ int RUdpServer::Start()
 
     if (m.options.reuse_port)
     {
-        for (std::size_t i = 0; i < GroupAccess::LoopCount(m.group); ++i)
-            m.shards.push_back(std::make_unique<Impl::Shard>(m, GroupAccess::LoopAt(m.group, i)));
+        for (std::size_t i = 0; i < m.src.IoLoopCount(); ++i)
+            m.shards.push_back(std::make_unique<Impl::Shard>(m, m.src.IoLoopAt(i)));
     }
     else
-        m.shards.push_back(std::make_unique<Impl::Shard>(m, GroupAccess::PickLoop(m.group)));
+        m.shards.push_back(std::make_unique<Impl::Shard>(m, m.src.PickIoLoop()));
 
     m.lifecycle_refs.store(m.shards.size() + 1, std::memory_order_relaxed);
     Endpoint local = m.endpoint;
@@ -546,7 +557,7 @@ int RUdpServer::Start()
         }
         local = shard->socket->local();
     }
-    if (!m.group.running())
+    if (!m.src.Running())
     {
         m.Rollback();
         return ESHUTDOWN;

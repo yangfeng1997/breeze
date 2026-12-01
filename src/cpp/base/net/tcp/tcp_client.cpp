@@ -21,16 +21,6 @@ StreamClientOptions ToStreamOptions(TcpClientOptions&& o)
 
 } // namespace
 
-TcpClient::TcpClient(EventLoopGroup& group,
-                     const TcpEndpoint& peer,
-                     TcpClientOptions options,
-                     ReconnectPolicy policy,
-                     IConnectionHandler& handler,
-                     const IFrameCodecFactory& factory)
-    : StreamClient(group, peer.endpoint(), ToStreamOptions(std::move(options)), policy, handler, factory)
-{
-}
-
 TcpClient::TcpClient(EventLoop& loop,
                      const TcpEndpoint& peer,
                      TcpClientOptions options,

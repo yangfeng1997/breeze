@@ -160,7 +160,7 @@ public:
 
     void Shutdown() override
     {
-        CHECK(!net_->group().running());
+        CHECK(!net_->running());
         CHECK(!net_->Wake()); // 全部 Stop 完成后，不应再有网络事件交给业务
     }
 
@@ -367,7 +367,8 @@ private:
 NetModuleOptions SmallOptions(std::size_t wake_budget = 1024)
 {
     NetModuleOptions o;
-    o.group = {2, 256};
+    o.io_threads = 2; // base 之外再开 2 个 worker
+    o.max_connections_per_loop = 256;
     o.wake_budget = wake_budget;
     o.shutdown_deadline = 2000ms;
     return o;
@@ -669,7 +670,7 @@ void TestExplicitServerOptionsReachTypedServers(const std::string& listen)
 
     TestClient first(bm->bound());
     CHECK(first.WaitClosed());
-    CHECK(bm->net()->group().GetStats().rejected_filter == 1);
+    CHECK(bm->net()->GetStats().rejected_filter == 1);
     CHECK(biz.connected() == 0);
 
     TestClient second(bm->bound());
@@ -874,7 +875,7 @@ void TestShutdownDrainsEveryClosed()
     CHECK(app.Shutdown());
     for (const auto& [h, reason] : biz.closed_list())
         CHECK(reason == CloseReason::LocalClose);
-    CHECK(!net->group().running());
+    CHECK(!net->running());
     CHECK(!net->Wake()); // 已空
     for (auto& c : clients)
         CHECK(c->WaitClosed()); // 对端都得到了 EOF
@@ -918,7 +919,7 @@ void TestShutdownKeepsDrainingWhileWaiting()
             CHECK(WaitUntil([&] { return biz.messages() == 1; }));
             stop_requested = std::chrono::steady_clock::now();
             ss.request_stop();                                         // Run 随即进入 NetModule::Stop
-            CHECK(WaitUntil([&] { return !net->group().running(); })); // 停机开始：服务端的连接进入优雅关闭
+            CHECK(WaitUntil([&] { return !net->running(); })); // 停机开始：服务端的连接进入优雅关闭
             for (int i = 0; i < kLate; ++i)
                 c.SendFrame("late" + std::to_string(i));
             // 业务要在 Shutdown 还在等的时候就收到这些消息，我们才关闭连接
@@ -958,7 +959,7 @@ void TestStartFailureRollsBackAndReportsEndpoint()
     CHECK(Has(r.error().msg, taken->ToString()));
     CHECK(Has(r.error().msg, std::strerror(EADDRINUSE)));
     auto* net = app.GetModule<NetModule>("net");
-    CHECK(net != nullptr && !net->group().running()); // 已经 Shutdown
+    CHECK(net != nullptr && !net->running()); // 已经 Shutdown
     // 线程与 fd 没有泄漏由 LeakCheck 在作用域结束时检查（App 与模块随之析构）
 }
 
@@ -1235,7 +1236,7 @@ void TestWssReloadTls()
     const auto handshake_failed = [&]
     {
         std::uint64_t n = 0;
-        for (const auto v : snet->group().GetStats().handshake_failed)
+        for (const auto v : snet->GetStats().handshake_failed)
             n += v;
         return n;
     };
@@ -1311,7 +1312,7 @@ void TestOptionsFromConfig()
     c.wakeBudget = 77;
     c.shutdownDeadlineMs = 1234;
     const NetModuleOptions o = NetModuleOptionsFrom(c);
-    CHECK(o.group.io_threads == 7 && o.group.max_connections_per_loop == 1000);
+    CHECK(o.io_threads == 7 && o.max_connections_per_loop == 1000);
     CHECK(o.rudp_reuse_port);
     CHECK(o.connection.high_water_mark == 4096 && o.connection.idle_timeout == 1500ms);
     CHECK(o.tcp.keepalive_idle == 30s && o.tcp.keepalive_interval == 5s && o.tcp.keepalive_count == 2);
@@ -1351,7 +1352,7 @@ void TestModuleReadsNetSectionFromConfig()
     auto* net = app.GetModule<NetModule>("net");
     CHECK(net != nullptr);
     const NetModuleOptions& o = net->options();
-    CHECK(o.group.io_threads == 4 && o.group.max_connections_per_loop == 65536);
+    CHECK(o.io_threads == 4 && o.max_connections_per_loop == 65536);
     CHECK(!o.rudp_reuse_port);
     CHECK(o.connection.high_water_mark == 262144 && o.connection.idle_timeout == 0ms);
     CHECK(o.tcp.keepalive_idle == 60s && o.tcp.keepalive_interval == 10s && o.tcp.keepalive_count == 3);
@@ -1464,7 +1465,7 @@ void TestRUdpReusePortDefaultsReachServers()
     Biz biz;
     LengthPrefixCodecFactory factory;
     NetModuleOptions options = SmallOptions();
-    options.group.io_threads = 3;
+    options.io_threads = 3;
     options.rudp_reuse_port = true;
     App app("net-reuseport");
     app.RegisterModule([&](App& a) { return std::make_unique<NetModule>(a, options); });
