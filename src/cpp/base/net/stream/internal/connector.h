@@ -15,13 +15,12 @@
 #include "base/net/loop/event_loop.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/stream/internal/backoff.h"
-#include "base/net/stream/internal/handshake_observer_interface.h"
 #include "base/net/stream/stream_client.h"
 
 namespace breeze
 {
 
-class Connector final : private IHandshakeObserver
+class Connector final
 {
 public:
     // handle 是 StreamClient 持有的原子句柄（0 = 无连接）：IO 线程在连接 / 断开时写，任意线程的 StreamClient::Send 读。
@@ -69,6 +68,11 @@ private:
             user_.OnMessage(c, payload);
         }
         void OnClosed(IConnection& c, CloseReason r, int e) noexcept override { owner_.OnConnectionClosed(c, r, e); }
+        void OnHandshakeFailed(IConnection& c, int mapped_errno) noexcept override
+        {
+            user_.OnHandshakeFailed(c, mapped_errno);
+            owner_.OnHandshakeFailed(mapped_errno);
+        }
 
     private:
         Connector& owner_;
@@ -92,8 +96,8 @@ private:
     // 退避必须等到这时才重置：TCP 一连上就重置的话，握手必败的服务端会让客户端永远按初始退避重连。
     void OnEstablished(IConnection& c);
     void OnConnectionClosed(IConnection& c, CloseReason reason, int sys_errno);
-    // 握手期死掉的连接（没有 OnConnected 也就没有 OnClosed）：IHandshakeObserver。
-    void OnHandshakeFailed(int mapped_errno) noexcept override;
+    // 握手期死掉的连接（没有 OnConnected 也就没有 OnClosed）：Forwarder::OnHandshakeFailed 转来。
+    void OnHandshakeFailed(int mapped_errno) noexcept;
     // 一条连接（不论有没有建立成功）已经消失之后的共同收尾：Stop 的话不再重连，否则退避重连。
     // 返回 true 表示已处理完（Stop / 紧接着的 Start），false 表示调用方继续按失败处理。
     bool AfterConnectionGone();

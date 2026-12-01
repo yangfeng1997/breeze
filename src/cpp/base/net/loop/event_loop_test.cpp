@@ -14,7 +14,9 @@
 #include <thread>
 #include <vector>
 
+#include "base/net/connection/connection_handle.h"
 #include "base/net/loop/event_loop_thread.h"
+#include "base/net/loop/group_registry.h"
 
 using namespace breeze;
 using namespace std::chrono_literals;
@@ -431,6 +433,31 @@ void TestRunningInThisThread()
     CHECK(loop.RunningInThisThread()); // RunOnce 驱动的 loop 一直绑在本线程
 }
 
+// 用户自己持有的 loop 在注册表里占一项，连接才有可以跨线程 Send 的句柄（loop 下标恒为 0）；销毁后注销，句柄随之解析不到。
+void TestDrivenLoopRegistersForHandles()
+{
+    GroupRegistry& reg = GroupRegistry::Global();
+    std::uint32_t id = 0;
+    {
+        EventLoopOptions o;
+        o.driven_by_caller = true;
+        EventLoop loop;
+        CHECK(loop.Init(o) == 0);
+        const ConnectionHandle h = loop.MakeHandle(3, 7);
+        CHECK(h.valid());
+        CHECK(h.loop() == 0 && h.slot() == 3 && h.generation() == 7);
+        id = h.group();
+        CHECK(reg.FindLoop(id) == &loop);
+        CHECK(reg.Find(id) == nullptr); // 是单个 loop，不是 group
+    }
+    CHECK(reg.FindLoop(id) == nullptr); // 销毁即注销
+
+    // 不置位 driven_by_caller 的独立 loop 不占名额，也没有有效句柄
+    EventLoop plain;
+    CHECK(plain.Init() == 0);
+    CHECK(!plain.MakeHandle(1, 1).valid());
+}
+
 } // namespace
 
 int main()
@@ -454,6 +481,7 @@ int main()
     TestOneThreadDrivesOneLoop();
     TestCallSyncOnDrivenLoop();
     TestRunningInThisThread();
+    TestDrivenLoopRegistersForHandles();
     std::puts("event_loop_test: ok");
     return 0;
 }

@@ -268,6 +268,7 @@ private:
     std::array<SharedBuffer, kMaxSendBatch> send_batch_; // 合并 Send 时的暂存，loop 线程专用，不分配
 
     std::atomic<std::thread::id> loop_tid_{};
+    bool registered_ = false; // driven_by_caller 的 loop 在 GroupRegistry 里占了一项（析构时注销）
     std::atomic<std::uint64_t> iterations_{0};
     bool quit_ = false;
 

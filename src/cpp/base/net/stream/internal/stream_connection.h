@@ -10,7 +10,7 @@
 // 所有数据都在本类里、子类不在热区加字段，所以热区布局与拆成子类之前一致。
 //
 // 握手阶段：层（TLS）与 codec（WebSocket 升级）各自可能有握手，**全部完成才回调 OnConnected**；此前连接已经登记在 epoll 里、
-// 收发字节，但业务看不见它。握手期失败的连接没有 OnConnected 也就没有 OnClosed，只记统计，并通过 IHandshakeObserver
+// 收发字节，但业务看不见它。握手期失败的连接没有 OnConnected 也就没有 OnClosed，只记统计，并通过 IConnectionHandler::OnHandshakeFailed
 // 通知 Connector。没有握手的连接（明文 + LengthPrefixCodec）Establish 里直接回调 OnConnected，与以前完全一样。
 
 #pragma once
@@ -41,7 +41,6 @@
 #include "base/net/socket/socket_io.h"
 #include "base/net/loop/connection_table.h"
 #include "base/net/socket/unique_fd.h"
-#include "base/net/stream/internal/handshake_observer_interface.h"
 #include "base/net/stream/internal/lazy_queue.h"
 #include "base/net/stream/stream_layer_interface.h"
 
@@ -50,11 +49,9 @@ namespace breeze
 
 class EventLoop;
 
-// 建立连接时的可选项。都不给 = 明文 + 没有握手观察者，与以前完全一样。
+// 建立连接时的可选项。都不给 = 明文，与以前完全一样。
 struct StreamConnectionExtras
 {
-    // 只有 Connector 传（握手期失败要触发重连）；服务端传空。
-    IHandshakeObserver* observer = nullptr;
     // 非空 = 这条连接走分层（TLS）：用它创建层。调用方保证它活得比连接久。
     const IStreamLayerFactory* layer = nullptr;
     LayerRole role = LayerRole::Server;
@@ -284,7 +281,6 @@ protected:
     CloseReason close_reason_ = CloseReason::LocalClose;
     int close_errno_ = 0;
     // ---- 以下是握手阶段新增的冷区状态 ----
-    IHandshakeObserver* handshake_observer_ = nullptr; // 只有 Connector 的连接才有
     CodecHostAdapter host_{*this};
     const std::uint32_t handshake_timeout_ms_;
     std::uint16_t flags_ = 0; // Flag 的位

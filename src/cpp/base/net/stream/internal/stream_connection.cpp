@@ -52,7 +52,7 @@ HandshakeFailure ClassifyHandshakeFailure(CloseReason r) noexcept
     }
 }
 
-// 交给 IHandshakeObserver 的 errno：固定映射，不透传 TLS 库的错误码（值域会与 errno 重叠，碰巧等于 EINVAL / EPERM
+// 交给 IConnectionHandler::OnHandshakeFailed 的 errno：固定映射，不透传 TLS 库的错误码（值域会与 errno 重叠，碰巧等于 EINVAL / EPERM
 // 的会被 Connector 判成"不可重试"）。IO 错误只放行明确可重试的几种，其余按对端复位算。
 int MapHandshakeErrno(CloseReason r, int sys_errno) noexcept
 {
@@ -140,7 +140,6 @@ StreamConnection* StreamConnection::Create(EventLoop& loop,
     else
         conn.reset(new PlainStreamConnection(
             loop, std::move(fd), std::move(peer), handler, std::move(codec), options, table.slot(slot), slot, handle));
-    conn->handshake_observer_ = extras.observer;
     StreamConnection* raw = conn.get();
     table.Install(slot, std::move(conn));
     return raw;
@@ -745,15 +744,14 @@ void StreamConnection::NotifyClosed()
 {
     if (!notified_connected_)
     {
-        // 没回调过 OnConnected：没有 OnClosed。握手期死掉的连接记统计、通知 observer（Connector 据此退避重连）；
+        // 没回调过 OnConnected：没有 OnClosed。握手期死掉的连接记统计、经 OnHandshakeFailed 通知（Connector 据此退避重连）；
         // 登记 epoll 失败的没有握手可言，调用方已记 rejected_resource。
         if (!Has(Flag::HandshakeStarted))
             return;
         if (close_reason_ != CloseReason::LocalClose) // 主动关闭（Stop / 停机）不算失败
             LoopStats::Bump(loop_.stats().handshake_failed[static_cast<std::size_t>(ClassifyHandshakeFailure(close_reason_))]);
         LOG_DEBUG("handshake failed {} reason={} errno={}", handle_.ToString(), ToString(close_reason_), close_errno_);
-        if (handshake_observer_ != nullptr)
-            handshake_observer_->OnHandshakeFailed(MapHandshakeErrno(close_reason_, close_errno_));
+        handler_.OnHandshakeFailed(*this, MapHandshakeErrno(close_reason_, close_errno_));
         return;
     }
     LoopStats::Bump(loop_.stats().closed[static_cast<std::size_t>(close_reason_)]);

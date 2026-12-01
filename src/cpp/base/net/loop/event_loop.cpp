@@ -10,6 +10,7 @@
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
 #include "base/net/connection/connection_interface.h"
+#include "base/net/loop/group_registry.h"
 
 namespace breeze
 {
@@ -21,7 +22,12 @@ EventLoop::EventLoop(NowFn now)
 
 // 在这里定义（而不是头文件里默认）：销毁连接表需要 IConnection 是完整类型。
 // 没有走正常关闭流程就析构时，剩下的连接直接销毁（fd 随之关闭），不再回调 OnClosed。
-EventLoop::~EventLoop() { ReleaseLoopThread(); }
+EventLoop::~EventLoop()
+{
+    ReleaseLoopThread();
+    if (registered_)
+        GroupRegistry::Global().Unregister(options_.group_id);
+}
 
 int EventLoop::Init(const EventLoopOptions& options)
 {
@@ -42,6 +48,16 @@ int EventLoop::InitWith(const EventLoopOptions& options, std::unique_ptr<Poller>
     if (const int e = poller->Init(); e != 0)
         return e;
     options_ = options;
+    // 用户自己持有的单个 loop 在注册表里占一项，连接才有可以跨线程 Send 的句柄（loop 下标恒为 0）。
+    if (options_.driven_by_caller && options_.group_id == EventLoopOptions::kNoGroup)
+    {
+        std::uint32_t id = 0;
+        if (const int e = GroupRegistry::Global().RegisterLoop(this, id); e != 0)
+            return e;
+        options_.group_id = id;
+        options_.index = 0;
+        registered_ = true;
+    }
     table_ = std::make_unique<ConnectionTable>(options.max_connections);
     poller_ = std::move(poller);
     return 0;

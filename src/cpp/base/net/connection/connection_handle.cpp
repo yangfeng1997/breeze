@@ -15,10 +15,13 @@ namespace breeze
 namespace
 {
 
-// group / loop 解析不到（group 已销毁、编号越界）返回空。
+// group / loop 解析不到（group 已销毁、编号越界）返回空。编号对应用户自己持有的单个 loop 时，loop 下标只能是 0。
 EventLoop* ResolveLoop(ConnectionHandle h)
 {
-    const EventLoopGroup* g = GroupRegistry::Global().Find(h.group());
+    const GroupRegistry& reg = GroupRegistry::Global();
+    if (EventLoop* single = reg.FindLoop(h.group()); single != nullptr)
+        return h.loop() == 0 ? single : nullptr;
+    const EventLoopGroup* g = reg.Find(h.group());
     return g != nullptr ? GroupAccess::TryLoopAt(*g, h.loop()) : nullptr;
 }
 

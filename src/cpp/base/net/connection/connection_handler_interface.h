@@ -63,6 +63,13 @@ public:
     // 每条已回调过 OnConnected 的连接恰触发一次，且在其最后一个 OnMessage 之后；此后不再有该连接的任何回调。
     // 触发时连接已经关闭（Send 返回 Closed），但对象仍然有效，回调返回后才销毁。
     virtual void OnClosed(IConnection&, CloseReason, int /*sys_errno*/) noexcept {}
+
+    // 连接在 OnConnected 之前就死了（握手失败 / 超时 / 对端中途断开 / 被 Stop 或停机关闭）：没回调过 OnConnected 的连接没有
+    // OnClosed，握手期的失败由这里通知，恰触发一次，在连接回收时（不在 Close 的调用栈里），此后不再有该连接的任何回调。
+    // mapped_errno 是固定映射出的 errno（超时 ETIMEDOUT、TLS / 协议错误 EPROTO、对端断开 ECONNRESET ……），
+    // 不是 TLS 库的错误码：值域与 errno 重叠的话，碰巧等于 EINVAL / EPERM 的会被客户端当成"不可重试"，永久停止重连。
+    // 详细原因只进日志。服务端与客户端都会收到；不关心就不用实现。
+    virtual void OnHandshakeFailed(IConnection&, int /*mapped_errno*/) noexcept {}
 };
 
 } // namespace breeze
