@@ -31,11 +31,10 @@ Acceptor::Acceptor(EventLoop& loop, Endpoint endpoint, OnAccept on_accept)
 
 Acceptor::~Acceptor() { Stop(); }
 
-int Acceptor::Listen(int backlog)
+int Acceptor::Prepare(int backlog)
 {
-    loop_.AssertInLoopThread();
-    if (listening_)
-        LOG_FATAL("Acceptor 重复 Listen endpoint={}", endpoint_.ToString());
+    if (listen_fd_.valid())
+        LOG_FATAL("Acceptor 重复 Prepare endpoint={}", endpoint_.ToString());
 
     // 局部的 UniqueFd 在任一步失败时自动关闭，所以不需要手写回滚。
     UniqueFd fd;
@@ -54,8 +53,6 @@ int Acceptor::Listen(int backlog)
     UniqueFd idle = OpenIdleFd();
     if (!idle.valid())
         return errno;
-    if (const int e = loop_.Watch(fd.get(), POLLIN, channel_); e != 0)
-        return e;
 
     std::optional<Endpoint> local;
     if (sock::LocalEndpoint(fd.get(), local) == 0 && local)
@@ -63,20 +60,45 @@ int Acceptor::Listen(int backlog)
 
     listen_fd_ = std::move(fd);
     idle_fd_ = std::move(idle);
-    listening_ = true;
+    return 0;
+}
+
+int Acceptor::Attach()
+{
+    loop_.AssertInLoopThread();
+    if (!listen_fd_.valid() || watching_)
+        LOG_FATAL("Acceptor::Attach 必须在 Prepare 成功之后、且只能一次 endpoint={}", endpoint_.ToString());
+    if (const int e = loop_.Watch(listen_fd_.get(), POLLIN, channel_); e != 0)
+        return e;
+    watching_ = true;
+    return 0;
+}
+
+int Acceptor::Listen(int backlog)
+{
+    if (const int e = Prepare(backlog); e != 0)
+        return e;
+    if (const int e = Attach(); e != 0)
+    {
+        Stop(); // 失败时已回滚：不残留 fd
+        return e;
+    }
     return 0;
 }
 
 void Acceptor::Stop()
 {
-    if (!listening_)
+    if (!listen_fd_.valid())
         return;
-    loop_.Unwatch(listen_fd_.get(), channel_);
+    if (watching_)
+    {
+        loop_.Unwatch(listen_fd_.get(), channel_);
+        watching_ = false;
+    }
     if (endpoint_.kind() == Endpoint::Kind::Unix)
         uds::RemoveSocketFile(endpoint_);
     listen_fd_.reset();
     idle_fd_.reset();
-    listening_ = false;
 }
 
 void Acceptor::OnEvents(std::uint32_t)

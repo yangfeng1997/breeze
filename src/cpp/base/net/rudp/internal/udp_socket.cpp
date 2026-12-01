@@ -67,7 +67,17 @@ int UdpSocket::OpenServer(EventLoop& loop,
                           std::unique_ptr<UdpSocket>& out,
                           bool reuse_port)
 {
-    return Open(loop, local, true, options, handler, out, reuse_port);
+    return Open(loop, local, true, /*attach=*/true, options, handler, out, reuse_port);
+}
+
+int UdpSocket::PrepareServer(EventLoop& loop,
+                             const Endpoint& local,
+                             const RUdpOptions& options,
+                             IDatagramHandler& handler,
+                             std::unique_ptr<UdpSocket>& out,
+                             bool reuse_port)
+{
+    return Open(loop, local, true, /*attach=*/false, options, handler, out, reuse_port);
 }
 
 int UdpSocket::OpenClient(EventLoop& loop,
@@ -76,18 +86,20 @@ int UdpSocket::OpenClient(EventLoop& loop,
                           IDatagramHandler& handler,
                           std::unique_ptr<UdpSocket>& out)
 {
-    return Open(loop, peer, false, options, handler, out);
+    return Open(loop, peer, false, /*attach=*/true, options, handler, out);
 }
 
 int UdpSocket::Open(EventLoop& loop,
                     const Endpoint& ep,
                     bool server,
+                    bool attach,
                     const RUdpOptions& options,
                     IDatagramHandler& handler,
                     std::unique_ptr<UdpSocket>& out,
                     bool reuse_port)
 {
-    loop.AssertInLoopThread();
+    if (attach)
+        loop.AssertInLoopThread();
     if (ep.kind() != Endpoint::Kind::Udp)
         return EPROTONOSUPPORT;
     UniqueFd fd;
@@ -115,10 +127,21 @@ int UdpSocket::Open(EventLoop& loop,
     }
 
     std::unique_ptr<UdpSocket> s(new UdpSocket(loop, std::move(fd), std::move(local), handler));
-    if (const int e = loop.Watch(s->fd_.get(), POLLIN, s->channel_); e != 0)
-        return e;
-    s->registered_ = true;
+    if (attach)
+    {
+        if (const int e = s->Attach(); e != 0)
+            return e;
+    }
     out = std::move(s);
+    return 0;
+}
+
+int UdpSocket::Attach()
+{
+    loop_.AssertInLoopThread();
+    if (const int e = loop_.Watch(fd_.get(), POLLIN, channel_); e != 0)
+        return e;
+    registered_ = true;
     return 0;
 }
 

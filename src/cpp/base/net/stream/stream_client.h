@@ -56,7 +56,9 @@ public:
                  ReconnectPolicy policy,
                  IConnectionHandler& handler,
                  const IFrameCodecFactory& factory);
-    ~StreamClient() override; // TcpClient / UdsClient 经基类指针销毁
+    // TcpClient / UdsClient 经基类指针销毁。从别的线程销毁：同步停，等被关掉的连接把 OnClosed 回调完才返回；
+    // 在 loop 线程的回调里销毁：交给 loop 推迟销毁（不等自己）。
+    ~StreamClient() override;
 
     StreamClient(const StreamClient&) = delete;
     StreamClient& operator=(const StreamClient&) = delete;
@@ -77,10 +79,7 @@ public:
     [[nodiscard]] SendResult Send(SharedBuffer payload) override;
 
     // 当前连接的句柄，没有连接时 raw() == 0。IO 线程在连接 / 断开时更新。
-    ConnectionHandle handle() const noexcept override
-    {
-        return ConnectionHandle(handle_.load(std::memory_order_acquire));
-    }
+    ConnectionHandle handle() const noexcept override;
 
     const Endpoint& endpoint() const noexcept override { return endpoint_; }
 
@@ -88,8 +87,8 @@ private:
     struct Impl;
 
     const Endpoint endpoint_;
-    std::atomic<std::uint64_t> handle_{0};
-    std::unique_ptr<Impl> impl_;
+    // 句柄等状态都在 Impl 里：投给 loop 的任务各持一份，析构之后 Connector 还在回调时对象不销毁。
+    std::shared_ptr<Impl> impl_;
 };
 
 } // namespace breeze

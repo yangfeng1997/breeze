@@ -34,29 +34,37 @@ struct StreamServer::Impl
     EventLoop* loop = nullptr; // Acceptor 所在的 loop，Start 时选定
     std::unique_ptr<Acceptor> acceptor;
     EventLoop::HookId hook = 0;
+    bool stopped = false; // 只在 loop 线程访问：Stop 先于 Attach 到达时（跨线程投递的顺序不保证），Attach 不再登记
 
     // 过载时每秒可能有成千上万条连接被拒，日志限频（只在 accept 所在线程访问）。
     EventLoop::Clock::time_point last_reject_log{};
     std::uint64_t suppressed_rejects = 0;
 
-    int StartOnLoop();
+    void AttachOnLoop();
     void StopOnLoop();
     void OnAccept(UniqueFd fd, std::optional<Endpoint> peer);
     void Adopt(EventLoop& target, UniqueFd fd, PeerInfo info);
     bool ShouldLogReject();
 };
 
-int StreamServer::Impl::StartOnLoop()
+void StreamServer::Impl::AttachOnLoop()
 {
-    if (const int e = acceptor->Listen(options.backlog); e != 0)
-        return e;
+    if (stopped)
+        return;
+    if (const int e = acceptor->Attach(); e != 0)
+    {
+        // 登记失败是可恢复的资源耗尽（ENOSPC / ENOMEM）；bind / listen 已经成功，这里没有调用方可以返回错误，记日志并收尾。
+        LOG_ERROR("StreamServer 登记监听 fd 失败 endpoint={} errno={}", acceptor->endpoint().ToString(), e);
+        acceptor->Stop();
+        return;
+    }
     // 停机时 loop 自己停掉 accept：group 不认识 StreamServer，只认钩子。
     hook = loop->AddShutdownHook([this] { StopOnLoop(); });
-    return 0;
 }
 
 void StreamServer::Impl::StopOnLoop()
 {
+    stopped = true;
     if (acceptor)
         acceptor->Stop();
     if (hook != 0)
@@ -142,24 +150,30 @@ StreamServer::StreamServer(EventLoopGroup& group,
                            IConnectionHandler& handler,
                            const IFrameCodecFactory& factory)
     : endpoint_(endpoint)
-    , impl_(std::make_unique<Impl>(group, endpoint, std::move(options), handler, factory))
+    , impl_(std::make_shared<Impl>(group, endpoint, std::move(options), handler, factory))
 {
 }
 
 StreamServer::~StreamServer()
 {
     Impl& m = *impl_;
-    if (m.loop != nullptr && m.group.running())
+    if (m.loop == nullptr || !m.group.running())
+        return; // 没 Start 过；或 group 已 Shutdown：Acceptor 已被停机钩子停掉，这里的析构不再碰 loop
+    EventLoop* loop = m.loop;
+    if (loop->RunningInThisThread())
     {
-        // 同步停：不然 Stop 投递的任务可能在本对象销毁之后才在 loop 上跑。
-        (void)m.loop->CallSync(
-            [&m]
-            {
-                m.StopOnLoop();
-                return 0;
-            });
+        // 在 loop 线程的回调里销毁：不能等自己，也不能当场销毁——Acceptor 的 Channel 可能还在本轮 Dispatch 的就绪列表里。
+        // 交给 loop 推迟销毁（Envoy 的 deferredDelete、Folly 的 DelayedDestruction 同一思路）；最后一份引用在那个任务里释放。
+        loop->Post([impl = std::move(impl_)] { impl->StopOnLoop(); });
+        return;
     }
-    // group 已 Shutdown 的话 Acceptor 已被停机钩子停掉，这里的析构不再碰 loop。
+    // 其他线程：同步停。返回之后不会再有这个服务端的 accept，监听端口随之释放。
+    (void)loop->CallSync(
+        [&m]
+        {
+            m.StopOnLoop();
+            return 0;
+        });
 }
 
 int StreamServer::Start()
@@ -183,14 +197,15 @@ int StreamServer::Start()
                                             m.endpoint,
                                             [&m](UniqueFd fd, std::optional<Endpoint> peer)
                                             { m.OnAccept(std::move(fd), std::move(peer)); });
-    // Listen 只能在 loop 线程上做；loop 已在运行，投过去等结果。
-    if (const int rc = m.loop->CallSync([&m] { return m.StartOnLoop(); }); rc != 0)
+    // socket / bind / listen 在本线程做完，失败的 errno 直接返回；只有登记进 loop 要投过去。
+    if (const int rc = m.acceptor->Prepare(m.options.backlog); rc != 0)
     {
-        m.acceptor.reset(); // Listen 失败时没有残留 fd，Acceptor 析构是空操作
+        m.acceptor.reset(); // Prepare 失败时没有残留 fd
         m.loop = nullptr;
         return rc;
     }
     endpoint_ = m.acceptor->endpoint();
+    m.loop->Post([impl = impl_] { impl->AttachOnLoop(); });
     return 0;
 }
 
@@ -199,7 +214,7 @@ void StreamServer::Stop()
     Impl& m = *impl_;
     if (m.loop == nullptr)
         return;
-    m.loop->Post([&m] { m.StopOnLoop(); });
+    m.loop->Post([impl = impl_] { impl->StopOnLoop(); });
 }
 
 } // namespace breeze

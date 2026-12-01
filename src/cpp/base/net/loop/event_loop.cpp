@@ -79,6 +79,8 @@ void EventLoop::ReleaseLoopThread() noexcept
     loop_tid_.store(std::thread::id{}, std::memory_order_relaxed);
 }
 
+bool EventLoop::RunningInThisThread() const noexcept { return t_running_loop == this; }
+
 bool EventLoop::InLoopThread() const noexcept
 {
     if (t_running_loop == this)
@@ -130,6 +132,9 @@ int EventLoop::CallSync(std::move_only_function<int()> fn)
     // 只认"确实正在这个 loop 的线程里"，不能用 InLoopThread()：它对"loop 还没开始运行"一律放行（装配阶段的宽松语义），
     // 而 group 的线程已经创建、只是还没跑到第一轮时，调用线程会被误判成 loop 线程。
     if (t_running_loop == this)
+        return fn();
+    // 用户自己驱动、此刻没有线程在驱动：持有线程就是 loop 线程（装配阶段或已停止）。
+    if (options_.driven_by_caller && loop_tid_.load(std::memory_order_relaxed) == std::thread::id{})
         return fn();
     // 用 mutex + condition_variable 而不是 std::latch：latch 的阻塞慢路径在 libstdc++.so 里走 futex，没有插桩，
     // 等待线程真的阻塞时（机器忙、回调慢）TSan 看不到回调线程 → 本线程的 happens-before，会对回调里写过、

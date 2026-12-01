@@ -384,6 +384,53 @@ void TestOneThreadDrivesOneLoop()
     CHECK(b.InLoopThread());
 }
 
+// 用户自己驱动的 loop（driven_by_caller）：没有线程在驱动它时，持有线程调用 CallSync 直接执行；
+// 有别的线程在驱动时投递过去等。以前 Start() 在 Run() 之前调用会 Post 之后永远等不到。
+void TestCallSyncOnDrivenLoop()
+{
+    EventLoopOptions o;
+    o.driven_by_caller = true;
+    EventLoop loop;
+    CHECK(loop.Init(o) == 0);
+
+    std::thread::id ran{};
+    CHECK(loop.CallSync([&] { ran = std::this_thread::get_id(); return 7; }) == 7); // 未运行：就地执行
+    CHECK(ran == std::this_thread::get_id());
+
+    std::atomic<bool> up{false};
+    std::thread t(
+        [&]
+        {
+            loop.Post([&] { up = true; });
+            loop.Run();
+        });
+    CHECK(WaitUntil([&] { return up.load(); }));
+    std::thread::id on{};
+    CHECK(loop.CallSync([&] { on = std::this_thread::get_id(); return 0; }) == 0); // 运行在别的线程：投递过去
+    CHECK(on == t.get_id());
+    CHECK(!loop.RunningInThisThread());
+    loop.Quit();
+    t.join();
+
+    ran = {};
+    CHECK(loop.CallSync([&] { ran = std::this_thread::get_id(); return 3; }) == 3); // 已停止：持有线程就地执行
+    CHECK(ran == std::this_thread::get_id());
+}
+
+// RunningInThisThread 比 InLoopThread 严格：回调里为真，未运行 / 已停止时对任何线程都为假。
+void TestRunningInThisThread()
+{
+    EventLoop loop;
+    CHECK(loop.Init() == 0);
+    CHECK(!loop.RunningInThisThread());
+    CHECK(loop.InLoopThread()); // 未运行：装配阶段不限线程
+    bool inside = false;
+    loop.Post([&] { inside = loop.RunningInThisThread(); });
+    loop.RunOnce(0);
+    CHECK(inside);
+    CHECK(loop.RunningInThisThread()); // RunOnce 驱动的 loop 一直绑在本线程
+}
+
 } // namespace
 
 int main()
@@ -405,6 +452,8 @@ int main()
     TestStoppedLoopBelongsToCaller();
     TestStaleThreadLocalIsCleared();
     TestOneThreadDrivesOneLoop();
+    TestCallSyncOnDrivenLoop();
+    TestRunningInThisThread();
     std::puts("event_loop_test: ok");
     return 0;
 }

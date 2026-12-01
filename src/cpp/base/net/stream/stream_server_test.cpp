@@ -385,6 +385,29 @@ void TestDestructorReleasesPort()
     CHECK(again.Start() == 0);
 }
 
+// 在 loop 线程的回调里销毁 Server：以前 CallSync 在回调里内联执行，Acceptor 的事件源在本轮 Dispatch 里就被销毁，
+// 同批里残留的事件会指向已释放的内存。现在交给 loop 推迟销毁，端口随后释放。
+void TestDestroyServerInsideCallback()
+{
+    const LeakCheck leak;
+    EventRecorder rec;
+    LengthPrefixCodecFactory factory;
+    EventLoopGroup group({1, 8}); // 单 loop：连接与 Acceptor 在同一个 loop 上，回调就在 Acceptor 所在的线程里
+    CHECK(group.Start() == 0);
+    auto server = std::make_unique<StreamServer>(group, LoopbackAnyPort(), StreamServerOptions{}, rec, factory);
+    CHECK(server->Start() == 0);
+    const Endpoint ep = server->endpoint();
+    std::atomic<bool> destroyed{false};
+    rec.on_connected = [&](IConnection&)
+    {
+        server.reset();
+        destroyed = true;
+    };
+    TestClient c(ep);
+    CHECK(WaitUntil([&] { return destroyed.load(); }));
+    CHECK(WaitUntil([&] { return TryConnect(ep) != 0; })); // 监听端口随后释放（异步：等 loop 跑到推迟的销毁）
+}
+
 // ---- 选项透传 ----
 
 void TestOptionsReachConnections()
@@ -527,6 +550,7 @@ int main()
     TestStopOnlyStopsAccept();
     TestStopBeforeStartIsNoop();
     TestDestructorReleasesPort();
+    TestDestroyServerInsideCallback();
     TestOptionsReachConnections();
     TestDatagramEndpointIsRejected();
     TestStatsAddUp();

@@ -53,6 +53,10 @@ struct EventLoopOptions
     std::uint32_t max_connections = 4096;
     // 平台等待实现。内部装配项，不是业务配置：默认取 Poller::DefaultKind()（生产恒为 epoll）。
     Poller::Kind poller = Poller::Kind::Default;
+    // 用户自己持有并驱动这个 loop（muduo 式：在自己的线程里 Run）。置位后，loop 没有线程在跑（未运行或已停止）时，
+    // 持有线程调用 CallSync 直接执行——Start() 在 Run() 之前、Stop / 析构在 Run() 返回之后都不会等一个不存在的线程。
+    // group 创建的 loop 与 EventLoopThread 不置位：它们的线程已经建好，只是可能还没跑到第一轮，不能就地执行。
+    bool driven_by_caller = false;
 };
 
 class EventLoop
@@ -94,10 +98,14 @@ public:
     void PostOp(Op op, ConnectionHandle handle, std::uint32_t arg, SharedBuffer payload);
     // 让 Run() 返回。已投递的任务与已到期的事件在返回前照常处理。
     void Quit();
-    // 在 loop 线程上执行 fn 并等它返回结果。调用线程本来就是这个 loop 的线程时直接调用。
-    // 只能对已有线程在跑的 loop 调用：没人运行它则永远等不到
-    // （StreamServer / StreamClient 的 Start 要求 group 已 Start）。
+    // 在 loop 线程上执行 fn 并等它返回结果（Folly 的 runImmediatelyOrRunInEventBaseThreadAndWait）。
+    // 直接执行的情形：调用线程正在驱动本 loop（回调里）；或 options.driven_by_caller 且没有线程在驱动它。
+    // 其余情形投递过去等：只能对已有线程在跑的 loop 调用，没人运行它则永远等不到。
+    // 用在控制面（对象析构时同步停止）；数据面别用。
     int CallSync(std::move_only_function<int()> fn);
+    // 本线程正在驱动本 loop（Run / RunOnce 的调用栈里，比如回调里）。比 InLoopThread 严格：
+    // 未运行、已停止时 InLoopThread 对任何线程为真，这个为假。在回调里销毁对象这类要推迟的场景用它判断。
+    bool RunningInThisThread() const noexcept;
 
     // 连接表：Find / TryReserve / Live 等任意线程可用，其余见 ConnectionTable。
     ConnectionTable& table() noexcept { return *table_; }

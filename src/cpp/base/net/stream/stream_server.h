@@ -55,12 +55,14 @@ public:
     StreamServer(const StreamServer&) = delete;
     StreamServer& operator=(const StreamServer&) = delete;
 
-    // group 必须已 Start（否则是编程错误，LOG_FATAL）；只能调用一次。阻塞到 bind / listen 在 IO 线程上完成。
+    // group 必须已 Start（否则是编程错误，LOG_FATAL）；只能调用一次；任意线程。socket / bind / listen 在调用线程里做完，
+    // 失败的 errno 直接返回；只有“把监听 fd 登记进 loop”投给 loop 线程，之前到达的连接在内核 backlog 里排着。
     // 0 = 成功，否则 errno（EADDRINUSE、EACCES、ENAMETOOLONG……），失败时已回滚；group 正在 / 已经停机返回 ESHUTDOWN；
     // 端点是 UDP（数据报）返回 EPROTONOSUPPORT：字节流的服务端不收它。
     [[nodiscard]] int Start() override;
 
     // 只停 accept，已接受的连接继续服务，由 EventLoopGroup::Shutdown 收尾。异步；对没 Start 过的对象是空操作。
+    // 析构：从别的线程销毁时同步停 accept，返回之后端口已释放；在 loop 线程的回调里销毁时交给 loop 推迟销毁（不等自己）。
     void Stop() override;
 
     // 实际绑定的地址：端口填 0 时 Start 成功之后这里是系统分配的端口。Start 之前就是构造时给的 endpoint。
@@ -70,7 +72,7 @@ private:
     struct Impl;
 
     Endpoint endpoint_;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_; // 投给 loop 的任务各持一份：析构之后任务还在时对象不销毁
 };
 
 } // namespace breeze

@@ -114,6 +114,7 @@ struct ShmChannelServer::Impl
     EventLoop* loop = nullptr; // Acceptor 与全部会话所在的 loop，Start 时选定
     std::unique_ptr<Acceptor> acceptor;
     EventLoop::HookId hook = 0;
+    bool stopped = false; // 只在 loop 线程访问：Stop 先于 Attach 到达时（跨线程投递的顺序不保证），Attach 不再登记
 
     // 下面这些只在 loop 线程上访问。
     // 会话按单调递增的 id 索引：延后执行的拆除任务只带 id，查不到就是已经拆过了；
@@ -149,7 +150,7 @@ struct ShmChannelServer::Impl
     }
     bool BusIdInUse(const std::string& busid) const { return busids.contains(busid) || uds->peers.contains(busid); }
 
-    int StartOnLoop();
+    void AttachOnLoop();
     void StopOnLoop();
     void OnAccept(UniqueFd fd, std::optional<Endpoint> peer);
     void OnHandshakeTimeout(std::uint64_t id);
@@ -361,17 +362,24 @@ void ShmChannelServer::Impl::Teardown(std::uint64_t id)
     // s 在这里销毁：fd 关闭、映射解除。
 }
 
-int ShmChannelServer::Impl::StartOnLoop()
+void ShmChannelServer::Impl::AttachOnLoop()
 {
-    if (const int e = acceptor->Listen(options.backlog); e != 0)
-        return e;
+    if (stopped)
+        return;
+    if (const int e = acceptor->Attach(); e != 0)
+    {
+        // 登记失败是可恢复的资源耗尽（ENOSPC / ENOMEM）；bind / listen 已经成功，这里没有调用方可以返回错误，记日志并收尾。
+        LOG_ERROR("ShmChannelServer 登记监听 fd 失败 endpoint={} errno={}", acceptor->endpoint().ToString(), e);
+        acceptor->Stop();
+        return;
+    }
     // 停机时 loop 自己停掉 accept 并关闭全部通道：group 不认识这个服务端，只认钩子。
     hook = loop->AddShutdownHook([this] { StopOnLoop(); });
-    return 0;
 }
 
 void ShmChannelServer::Impl::StopOnLoop()
 {
+    stopped = true;
     if (acceptor)
         acceptor->Stop();
     if (hook != 0)
@@ -1358,13 +1366,15 @@ int ShmChannelServer::Start()
                                             m.endpoint,
                                             [&m](UniqueFd fd, std::optional<Endpoint> peer)
                                             { m.OnAccept(std::move(fd), std::move(peer)); });
-    if (const int rc = m.loop->CallSync([&m] { return m.StartOnLoop(); }); rc != 0)
+    // socket / bind / listen 在本线程做完，失败的 errno 直接返回；只有登记进 loop 要投过去。
+    if (const int rc = m.acceptor->Prepare(m.options.backlog); rc != 0)
     {
         m.acceptor.reset();
         m.loop = nullptr;
         return rc;
     }
     endpoint_ = m.acceptor->endpoint();
+    m.loop->Post([&m] { m.AttachOnLoop(); });
     return 0;
 }
 

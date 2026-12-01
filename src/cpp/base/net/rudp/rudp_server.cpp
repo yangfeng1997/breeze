@@ -145,7 +145,10 @@ struct RUdpServer::Impl::Shard final : IDatagramHandler, RUdpConnection::Owner
     EventLoop::Clock::time_point last_reject_log{};
     std::uint64_t suppressed_rejects = 0;
 
-    int StartOnLoop(const Endpoint& local);
+    // 任意线程：bind（失败的 errno 直接返回）。成功后 accepting 置位——StopAccepting 在登记之前就到达时要能归还本 shard 的那份生命周期。
+    int Prepare(const Endpoint& local);
+    // loop 线程：把 socket 登记进 loop 并挂停机钩子。登记之前已经被停了（accepting 已被 StopAccepting 清掉）就只关 socket。
+    void AttachOnLoop();
     void StopAccepting();
     void CloseAll();
     void Cleanup();
@@ -195,26 +198,39 @@ void RUdpServer::Impl::ReleaseLifecycle()
 
 void RUdpServer::Impl::Rollback()
 {
-    for (const auto& shard : shards)
-        (void)shard->loop->CallSync(
-            [&shard]
-            {
-                shard->Cleanup();
-                return 0;
-            });
+    // Start 只在全部 shard 都 bind 成功之后才把登记投给 loop，所以失败时还没有任何东西登记进 loop：直接销毁（socket 析构关 fd）。
     shards.clear();
     lifecycle_refs.store(0, std::memory_order_relaxed);
     drained.store(false, std::memory_order_relaxed);
 }
 
-int RUdpServer::Impl::Shard::StartOnLoop(const Endpoint& local)
+int RUdpServer::Impl::Shard::Prepare(const Endpoint& local)
 {
     if (!loop->accepting() || !server.group.running())
         return ESHUTDOWN;
-    if (const int e = UdpSocket::OpenServer(*loop, local, server.options.rudp, *this, socket, server.options.reuse_port);
+    if (const int e = UdpSocket::PrepareServer(*loop, local, server.options.rudp, *this, socket, server.options.reuse_port);
         e != 0)
         return e;
     accepting = true;
+    return 0;
+}
+
+void RUdpServer::Impl::Shard::AttachOnLoop()
+{
+    if (!accepting)
+    {
+        socket->Close(); // 登记之前就被停了：StopAccepting 已经归还了本 shard 的生命周期
+        return;
+    }
+    if (const int e = socket->Attach(); e != 0)
+    {
+        // 登记失败是可恢复的资源耗尽（ENOSPC / ENOMEM）；bind 已经成功，这里没有调用方可以返回错误，记日志并让出这个 shard。
+        LOG_ERROR("RUdpServer 登记 socket 失败 endpoint={} errno={}", socket->local().ToString(), e);
+        accepting = false;
+        socket->Close();
+        server.ReleaseLifecycle();
+        return;
+    }
     // socket 要留到全部 shard 排空：优雅关闭仍需收 ack、发 Close，提前缩组也会破坏四元组亲和。
     hook = loop->AddShutdownHook(
         [this]
@@ -223,7 +239,6 @@ int RUdpServer::Impl::Shard::StartOnLoop(const Endpoint& local)
             server.accepting.store(false, std::memory_order_release);
             StopAccepting();
         });
-    return 0;
 }
 
 void RUdpServer::Impl::Shard::StopAccepting()
@@ -522,8 +537,9 @@ int RUdpServer::Start()
     Endpoint local = m.endpoint;
     for (const auto& shard : m.shards)
     {
-        // 首个 socket 填回端口 0 的实际地址，后续全部绑定该地址；此时共享闸门仍关闭，不能产生会话。
-        if (const int rc = shard->loop->CallSync([&shard, &local] { return shard->StartOnLoop(local); }); rc != 0)
+        // 首个 socket 填回端口 0 的实际地址，后续全部绑定该地址；bind 在调用线程里做完，失败的 errno 直接返回。
+        // 此时共享闸门仍关闭，不能产生会话。
+        if (const int rc = shard->Prepare(local); rc != 0)
         {
             m.Rollback();
             return rc;
@@ -536,6 +552,9 @@ int RUdpServer::Start()
         return ESHUTDOWN;
     }
     endpoint_ = local;
+    // 全部 bind 成功才登记：此前到达的数据报在各 socket 的内核缓冲里排着，登记之后才被读。
+    for (const auto& shard : m.shards)
+        shard->loop->Post([s = shard.get()] { s->AttachOnLoop(); });
     m.accepting.store(true, std::memory_order_release);
     m.ReleaseLifecycle();
     return 0;

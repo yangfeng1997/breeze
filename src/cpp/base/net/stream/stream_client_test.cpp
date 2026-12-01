@@ -286,6 +286,29 @@ void TestReconnectAfterPeerCloses()
     cs.rec.CheckInvariants();
 }
 
+// 在 loop 线程的回调里销毁 Client：不能等自己（被关掉的连接的 OnClosed 要等本线程回到 loop 才会回调），
+// 也不能当场销毁。交给 loop 推迟销毁：先 Stop，再等 OnClosed 回调完才释放。
+void TestDestroyClientInsideCallback()
+{
+    const LeakCheck leak;
+    EchoServer srv(*Endpoint::Tcp("127.0.0.1", 0));
+    ClientSide cs;
+    auto c = std::make_unique<StreamClient>(cs.group, srv.server.endpoint(), StreamClientOptions{}, FastPolicy(), cs.rec, cs.factory);
+    std::atomic<bool> destroyed{false};
+    cs.rec.on_message = [&](IConnection&, std::string_view)
+    {
+        c.reset();
+        destroyed = true;
+    };
+    CHECK(c->Start() == 0);
+    const ConnectionHandle h = cs.rec.WaitConnected(0);
+    CHECK(h.Send(Buf("x")) == SendResult::Ok); // 经句柄发，不碰 c：回显回来 → on_message → 在 loop 线程里销毁
+    CHECK(WaitUntil([&] { return destroyed.load(); }));
+    const auto closed = cs.rec.WaitClosed(0); // 被销毁的 client 关掉的连接，OnClosed 仍会回调一次
+    CHECK(closed.handle == h && closed.reason == CloseReason::LocalClose);
+    cs.rec.CheckInvariants();
+}
+
 // 连不上：每次失败都经 on_connect_failed 通知（will_retry = true）；对端起来之后连上，退避重置。
 void TestConnectFailureObservableThenConnects()
 {
@@ -659,6 +682,7 @@ int main(int argc, char** argv)
         TestConnectSendReceive(dir.Unix("c.sock"));
     }
     TestReconnectAfterPeerCloses();
+    TestDestroyClientInsideCallback();
     TestConnectFailureObservableThenConnects();
     TestUdsSidecarRestart();
     TestConnectTimeout();
