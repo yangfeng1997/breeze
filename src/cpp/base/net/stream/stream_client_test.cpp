@@ -277,6 +277,8 @@ void TestReconnectAfterPeerCloses()
 
     const auto closed = cs.rec.WaitClosed(0);
     CHECK(closed.handle == first && closed.reason == CloseReason::PeerClosed);
+    // 记录先于钩子：WaitClosed 返回时钩子可能还没跑到，要等它设上值。
+    CHECK(WaitUntil([&] { return send_after_closed_in_callback.load() != -1; }));
     CHECK(send_after_closed_in_callback.load() == static_cast<int>(SendResult::Closed));
 
     const ConnectionHandle second = cs.rec.WaitConnected(1); // 退避之后重连
@@ -533,7 +535,8 @@ void TestStopThenStartNeverOverlaps(const Endpoint& ep)
         for (std::size_t i = 0; i < log.size(); ++i)
             CHECK(log[i] == (i % 2 == 0 ? 'C' : 'X')); // C X C X ...：严格交替
     }
-    CHECK(srv.rec.connected_count() >= 21);
+    // 客户端这边都走完了，服务端的 OnConnected 回调在另一个线程上，最后一次可能还没记上，要等。
+    CHECK(WaitUntil([&] { return srv.rec.connected_count() >= 21; }));
     cs.rec.CheckInvariants();
 }
 

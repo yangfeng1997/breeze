@@ -405,8 +405,8 @@ void RUdpServer::Impl::Shard::HandleHello(const sockaddr_storage& src,
     server.lifecycle_refs.fetch_add(1, std::memory_order_relaxed);
     // Accept 先于 OnConnected 发出：OnConnected 里就能 Send，数据排在 Accept 之后，客户端不会先收到数据。
     Reply(src, len, rudp::EncodeAccept(p.conv));
+    LoopStats::Bump(st.accepted); // 先计数再回调：别的线程看到 OnConnected 时，accepted 一定已经到位
     c->Establish();
-    LoopStats::Bump(st.accepted);
 }
 
 // ---- 摘表（会话回收前，由 NotifyClosed 触发）----

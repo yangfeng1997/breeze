@@ -835,7 +835,8 @@ void CheckDestructorWithLiveSessions(bool reuse_port)
             raws.back()->SendTo(server.endpoint(), rudp::EncodeHello(t->conv, t->token).view());
             CHECK(RecvReply(*raws.back())->type == rudp::PacketType::Accept);
         }
-        CHECK(rec.connected_count() == 5);
+        // 服务端先发 Accept、再回调 OnConnected：客户端收到 Accept 时最后一个会话的记录可能还没写，要等。
+        CHECK(WaitUntil([&] { return rec.connected_count() == 5; }));
         dtor_start = std::chrono::steady_clock::now();
     } // 析构
     CHECK(std::chrono::steady_clock::now() - dtor_start < 2s); // 不靠"等 5 秒超时"才返回
