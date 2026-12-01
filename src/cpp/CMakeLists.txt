@@ -515,7 +515,6 @@ if(BREEZE_BUILD_NET)
     ${NET_DIR}/stream/internal/stream_socket_config.cpp
     ${NET_DIR}/stream/internal/fd_passing.cpp
     ${NET_DIR}/stream/internal/acceptor.cpp
-    ${NET_DIR}/stream/internal/loop_server.cpp
     ${NET_DIR}/stream/internal/connector.cpp
     ${NET_DIR}/stream/internal/stream_connection.cpp
     ${NET_DIR}/stream/internal/layered_stream_connection.cpp

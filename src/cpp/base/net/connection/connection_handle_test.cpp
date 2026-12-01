@@ -2,7 +2,7 @@
 // group 销毁后的句柄、慢消费者（水位）与 pending_bytes 记账、Send 与 Close 并发（tsan 下跑）、
 // 批内合并（同一批里相邻的同连接 Send 合成一次 sendmsg）的顺序 / 记账 / 部分写入 / 与 Close 的相对顺序。
 //
-// 这一阶段连接仍由单 loop 的 LoopServer 创建（挂在 group 的 loop 0 上）；StreamServer 之后换掉它。
+// 连接由挂在 group 的 loop 0 上的 StreamServer（base 模式）创建；。
 
 #include <algorithm>
 #include <atomic>
@@ -23,7 +23,7 @@
 #include "base/net/connection/connection_interface.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/group_access.h"
-#include "base/net/stream/internal/loop_server.h"
+#include "base/net/stream/stream_server.h"
 #include "base/net/testing/net_test_util.h"
 
 using namespace breeze;
@@ -79,7 +79,7 @@ private:
     std::vector<std::pair<ConnectionHandle, CloseReason>> closed_;
 };
 
-// 一个 group + 一个挂在 loop 0 上的 LoopServer。
+// 一个 group + 一个挂在 loop 0 上的 StreamServer（base 模式：连接全留在 loop 0）。
 class GroupServer
 {
 public:
@@ -88,20 +88,20 @@ public:
         , factory(4 * 1024 * 1024)
     {
         CHECK(group.Start() == 0);
-        srv = std::make_unique<LoopServer>(loop(), *Endpoint::Tcp("127.0.0.1", 0), h, factory, co);
-        int rc = -1;
-        RunOnLoop(loop(), [&] { rc = srv->Start(); });
-        CHECK(rc == 0);
+        StreamServerOptions so;
+        so.connection = co;
+        srv = std::make_unique<StreamServer>(loop(), *Endpoint::Tcp("127.0.0.1", 0), std::move(so), h, factory);
+        CHECK(srv->Start() == 0);
     }
     ~GroupServer() { Stop(); }
 
-    // Acceptor 只能在 loop 线程上停；之后才能停 group。
+    // 先停 accept（异步），再停 group。
     void Stop()
     {
         if (stopped_)
             return;
         stopped_ = true;
-        RunOnLoop(loop(), [&] { srv->Stop(); });
+        srv->Stop();
         group.Shutdown(0ms);
     }
 
@@ -111,7 +111,7 @@ public:
 
     EventLoopGroup group;
     LengthPrefixCodecFactory factory;
-    std::unique_ptr<LoopServer> srv;
+    std::unique_ptr<StreamServer> srv;
 
 private:
     bool stopped_ = false;

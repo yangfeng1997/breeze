@@ -38,7 +38,7 @@ public:
     [[nodiscard]] int Prepare(int backlog = SOMAXCONN);
     // loop 线程：把监听 fd 登记到 loop。返回 errno（登记失败是可恢复的资源耗尽），失败时监听 fd 仍开着，由 Stop 收尾。
     [[nodiscard]] int Attach();
-    // Prepare + Attach：loop 线程上一步到位（LoopServer 与测试用）。
+    // Prepare + Attach：loop 线程上一步到位（测试用；StreamServer 自己拆开做，Prepare 在调用线程里）。
     [[nodiscard]] int Listen(int backlog = SOMAXCONN);
     // 停止接受并关闭监听 fd；UDS 路径随之 unlink（是本对象 bind 出来的）。重复调用是空操作。
     // 已经 Attach 的要在 loop 线程上做（要 Unwatch）；只 Prepare 过的任何线程都行。

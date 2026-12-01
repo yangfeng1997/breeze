@@ -4,7 +4,7 @@
 //   raw    裸 epoll echo：性能上限，没有任何抽象
 //   raw-iov  诊断用：同 raw，但系统调用形状与 breeze 相同（readv 2 个 iovec + sendmsg 2 个 iovec）
 //   muduo  muduo 的 TcpServer echo（只支持 TCP）
-//   breeze 本库的 IConnectionHandler 直接回调（LoopServer + LengthPrefixCodec），echo 用视图版 Send，不拷贝（与 muduo
+//   breeze 本库的 IConnectionHandler 直接回调（单 loop 的 StreamServer + LengthPrefixCodec），echo 用视图版 Send，不拷贝（与 muduo
 //   同一方案） breeze-copy  同 breeze，但 echo 先拷成 SharedBuffer 再发（旧写法，留作参照） breeze-fixed  诊断用：同
 //   breeze，但回复预先建好的固定 payload（不分配、不拷贝），用来把框架开销与 echo 里的拷贝分开
 //   breeze-mainloop  本库 + framework/net（§9 第 4 组）：真实的 App::Run 主循环 + NetModule（1 个 IO 线程），IO
@@ -31,7 +31,7 @@
 // 线程）
 // + TLS 层 / WebSocket codec；客户端是本库的 StreamClient（每条连接一个，回包在 IO 线程里直接发下一条）。
 // 证书在进程内现造（ECDSA P-256，主机名 server.test），客户端验同一个 CA。数字里含 TLS 记录层 / WebSocket 分帧 +
-// StreamServer 组管理的成本，与 breeze（裸 LoopServer + LengthPrefix）对照看。这三种传输不支持 --mem-probe
+// StreamServer 组管理的成本，与 breeze（单 loop 的 StreamServer + LengthPrefix）对照看。这三种传输不支持 --mem-probe
 // （每条服务端 TLS 连接的内存见 tls_layer_test 的 TestIdleServerLayerMemory）。
 // 内存探测：--mem-probe N（--impl 任意）：建 N 条空闲连接，报告服务端进程 RSS 的增量 / N（见 MemProbe）。
 //
@@ -90,7 +90,6 @@
 #include "base/net/rudp/rudp_protocol.h"
 #include "base/net/rudp/rudp_server.h"
 #include "base/net/socket/socket_address.h"
-#include "base/net/stream/internal/loop_server.h"
 #include "base/net/stream/internal/stream_socket.h"
 #include "base/net/stream/stream_client.h"
 #include "base/net/stream/stream_server.h"
@@ -437,7 +436,7 @@ private:
     std::thread thread_;
 };
 
-// 本库：LoopServer + LengthPrefixCodec，回调里用视图版 Send 把 payload 直接从读缓冲写回——不分配、不拷贝，
+// 本库：单 loop 的 StreamServer + LengthPrefixCodec，回调里用视图版 Send 把 payload 直接从读缓冲写回——不分配、不拷贝，
 // 与 muduo 的 echo（send(Buffer*) 直接交换数据）是同一方案。
 class BenchHandler final : public IConnectionHandler
 {
@@ -476,6 +475,14 @@ private:
 class BreezeServer final : public EchoServer
 {
 public:
+    static EventLoopOptions DrivenTableOptions()
+    {
+        EventLoopOptions o;
+        o.max_connections = g_table_slots;
+        o.driven_by_caller = true;
+        return o;
+    }
+
     explicit BreezeServer(std::unique_ptr<IConnectionHandler> handler)
         : handler_(std::move(handler))
     {
@@ -484,7 +491,7 @@ public:
     Endpoint Start(const Endpoint& ep, int cpu) override
     {
         factory_ = std::make_unique<LengthPrefixCodecFactory>(1024 * 1024);
-        srv_ = std::make_unique<LoopServer>(lt_.loop, ep, *handler_, *factory_);
+        srv_ = std::make_unique<StreamServer>(lt_.loop, ep, StreamServerOptions{}, *handler_, *factory_);
         REQUIRE(srv_->Start() == 0);
         lt_.Start();
         if (cpu >= 0)
@@ -498,15 +505,15 @@ public:
 
 private:
     std::unique_ptr<IConnectionHandler> handler_;
-    EventLoopThread lt_{EventLoopOptions{EventLoopOptions::kNoGroup, 0, g_table_slots}}; // 连接表要装得下全部连接
+    EventLoopThread lt_{DrivenTableOptions()}; // 连接表要装得下全部连接；driven_by_caller：StreamServer(EventLoop&) 要求
     std::unique_ptr<LengthPrefixCodecFactory> factory_;
-    std::unique_ptr<LoopServer> srv_;
+    std::unique_ptr<StreamServer> srv_;
 };
 
 #if !defined(BREEZE_BENCH_NO_TLS)
 // ---- TLS / WebSocket / wss（--transport tls|ws|wss）----
 //
-// 与 breeze 的 bare LoopServer 不同，这几种传输走 production 的 StreamServer（1 个 IO 线程）：
+// 与 breeze 的单 loop StreamServer 不同，这几种传输走 group 版的 StreamServer（1 个 IO 线程）：
 //   tls   TLS 层 + LengthPrefixCodec（线格式与 tcp 相同）
 //   ws    WebSocket codec（一条消息一帧，不分片）
 //   wss   TLS + WebSocket codec

@@ -30,7 +30,7 @@
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/connection/connection_interface.h"
 #include "base/net/loop/event_loop_thread.h"
-#include "base/net/stream/internal/loop_server.h"
+#include "base/net/stream/stream_server.h"
 #include "base/net/stream/internal/stream_socket.h"
 
 using namespace breeze;
@@ -237,10 +237,24 @@ private:
 
 struct Server
 {
+    static EventLoopOptions DrivenOptions()
+    {
+        EventLoopOptions o;
+        o.driven_by_caller = true; // StreamServer(EventLoop&) 要求：连接才有句柄
+        return o;
+    }
+    static StreamServerOptions ServerOptions()
+    {
+        StreamServerOptions so;
+        so.connection = ConnectionOptions{1ull << 30};
+        return so;
+    }
+
     // 水位放到 1GB：这里的用例会故意制造 10MB 级别的写积压，水位本身由 connection_handle_test 覆盖。
     Server(IConnectionHandler& handler, const Endpoint& ep, std::size_t max_frame = kServerMaxFrame)
-        : factory(max_frame)
-        , srv(lt.loop, ep, handler, factory, ConnectionOptions{1ull << 30})
+        : lt(DrivenOptions())
+        , factory(max_frame)
+        , srv(lt.loop, ep, ServerOptions(), handler, factory)
     {
         CHECK(srv.Start() == 0);
         lt.Start();
@@ -251,7 +265,7 @@ struct Server
 
     EventLoopThread lt;
     LengthPrefixCodecFactory factory;
-    LoopServer srv;
+    StreamServer srv;
 };
 
 // ---- 客户端：阻塞风格的辅助，全部带超时 ----
@@ -723,7 +737,13 @@ void TestAcceptWhenFdsExhausted()
         CHECK(rc == 0 || rc == EINPROGRESS);
     }
     const auto deadline = std::chrono::steady_clock::now() + kWait;
-    while (s.srv.acceptor().rejected_fd_exhausted() < kClients)
+    const auto exhausted = [&]
+    {
+        NetStats n;
+        s.lt.loop.stats().AddTo(n);
+        return n.rejected_fd_exhausted;
+    };
+    while (exhausted() < kClients)
     {
         CHECK(std::chrono::steady_clock::now() < deadline);
         std::this_thread::sleep_for(500us);
