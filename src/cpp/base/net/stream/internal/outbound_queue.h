@@ -19,7 +19,7 @@ namespace breeze
 {
 
 template <class T>
-class LazyQueue
+class OutboundQueue
 {
 public:
     bool empty() const noexcept { return q_ == nullptr; }

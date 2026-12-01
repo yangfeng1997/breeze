@@ -20,7 +20,7 @@
 
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/stream/stream_client.h"
 #include "base/net/stream/stream_server.h"
 #include "base/net/testing/net_test_util.h"
@@ -290,7 +290,7 @@ void TestServerAndClientInOneGroupShutDownTogether()
     StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), BigWater(), srv_rec, factory);
     CHECK(group.Start() == 0);
     CHECK(server.Start() == 0);
-    StreamClient client(GroupAccess::LoopAt(group, 0), server.endpoint(), {}, ReconnectPolicy{20ms, 100ms, 2.0, 0.0}, cli_rec, factory);
+    StreamClient client(group.LoopAt(0), server.endpoint(), {}, ReconnectPolicy{20ms, 100ms, 2.0, 0.0}, cli_rec, factory);
     CHECK(client.Start() == 0);
     cli_rec.WaitConnected(0);
     for (int i = 0; i < 50; ++i)
@@ -325,7 +325,7 @@ void TestShutdownStopsRetryingClient()
         CHECK(sock::LocalEndpoint(fd.get(), local) == 0 && local);
         dead = *local; // 先绑后关：当下没人监听
     }
-    StreamClient client(GroupAccess::LoopAt(group, 0), dead, std::move(co), ReconnectPolicy{10ms, 50ms, 2.0, 0.0}, rec, factory);
+    StreamClient client(group.LoopAt(0), dead, std::move(co), ReconnectPolicy{10ms, 50ms, 2.0, 0.0}, rec, factory);
     CHECK(client.Start() == 0);
     CHECK(WaitUntil([&] { return failures.load() >= 3; }));
     group.Shutdown(500ms);
@@ -390,7 +390,7 @@ void TestStartAfterShutdownReturnsEshutdown()
     EventLoopGroup group({1, 8});
     CHECK(group.Start() == 0);
     StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), {}, rec, factory);
-    StreamClient client(GroupAccess::LoopAt(group, 0), *Endpoint::Tcp("127.0.0.1", 1), {}, ReconnectPolicy{}, rec, factory);
+    StreamClient client(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 1), {}, ReconnectPolicy{}, rec, factory);
     CHECK(!group.stopping());
     group.Shutdown(100ms);
     CHECK(group.stopping() && !group.running());
@@ -409,7 +409,7 @@ void TestStartRacingShutdownNeverCrashes()
         EventLoopGroup group({1, 8});
         CHECK(group.Start() == 0);
         StreamClient client(
-            GroupAccess::LoopAt(group, 0), *Endpoint::Tcp("127.0.0.1", 1), {}, ReconnectPolicy{20ms, 100ms, 2.0, 0.0}, rec, factory);
+            group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 1), {}, ReconnectPolicy{20ms, 100ms, 2.0, 0.0}, rec, factory);
         std::atomic<bool> go{false};
         std::atomic<int> rc{-1};
         std::thread t(

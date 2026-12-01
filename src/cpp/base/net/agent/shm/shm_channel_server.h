@@ -127,10 +127,10 @@ struct ShmAdmitRequest
     bool discard_retained = false;  // Attach 带了 discard_retained：会丢弃保留着的队列
 };
 
-class ShmChannelHandler
+class IShmChannelHandler
 {
 public:
-    virtual ~ShmChannelHandler() = default;
+    virtual ~IShmChannelHandler() = default;
 
     // 准入：身份（uid 白名单）、通道名策略。返回 0 放行；
     // 否则返回 errno（比如 EACCES），原样作为 Reject 的原因发给对端。
@@ -232,7 +232,7 @@ public:
     ShmChannelServer(EventLoop& loop,
                      const Endpoint& endpoint,
                      ShmServerOptions options,
-                     ShmChannelHandler& handler,
+                     IShmChannelHandler& handler,
                      ShmUdsDataPath uds = {});
     ~ShmChannelServer();
 

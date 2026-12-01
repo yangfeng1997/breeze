@@ -6,7 +6,8 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
+#include "base/net/loop/event_loop_group.h"
 #include "base/net/stream/internal/loop_source.h"
 #include "base/net/rudp/internal/rudp_connection.h"
 #include "base/net/rudp/internal/udp_socket.h"

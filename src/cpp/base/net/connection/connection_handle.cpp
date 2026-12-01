@@ -6,7 +6,7 @@
 
 #include "base/net/connection/connection_handler_interface.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/group_registry.h"
 
 namespace breeze
@@ -22,7 +22,7 @@ EventLoop* ResolveLoop(ConnectionHandle h)
     if (EventLoop* single = reg.FindLoop(h.group()); single != nullptr)
         return h.loop() == 0 ? single : nullptr;
     const EventLoopGroup* g = reg.Find(h.group());
-    return g != nullptr ? GroupAccess::TryLoopAt(*g, h.loop()) : nullptr;
+    return g != nullptr ? g->TryLoopAt(h.loop()) : nullptr;
 }
 
 } // namespace

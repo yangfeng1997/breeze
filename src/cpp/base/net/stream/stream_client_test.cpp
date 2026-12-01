@@ -28,7 +28,7 @@
 
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/stream/internal/backoff.h"
 #include "base/net/stream/stream_server.h"
 #include "base/net/testing/net_test_util.h"
@@ -190,7 +190,7 @@ void TestDatagramEndpointIsRejected()
 {
     const LeakCheck leak;
     ClientSide cs;
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), *Endpoint::Udp("127.0.0.1", 9), {}, ReconnectPolicy{}, cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), *Endpoint::Udp("127.0.0.1", 9), {}, ReconnectPolicy{}, cs.rec, cs.factory);
     CHECK(c.Start() == EPROTONOSUPPORT);
     CHECK(c.endpoint().kind() == Endpoint::Kind::Udp);
     CHECK(!c.handle().valid() && c.Send(Buf("x")) == SendResult::Closed); // 没有任何连接尝试
@@ -205,11 +205,11 @@ void TestInvalidOptionsReturnEinval()
     {
         StreamClientOptions co;
         co.connect_timeout = 0ms;
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
+        StreamClient c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == EINVAL);
     }
     {
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), ep, {}, ReconnectPolicy{0ms, 100ms, 2.0, 0.0}, cs.rec, cs.factory);
+        StreamClient c(cs.group.LoopAt(0), ep, {}, ReconnectPolicy{0ms, 100ms, 2.0, 0.0}, cs.rec, cs.factory);
         CHECK(c.Start() == EINVAL);
     }
 }
@@ -223,7 +223,7 @@ void TestSendBeforeConnectedIsClosed()
     FailureLog fl;
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
     CHECK(c.Send(Buf("x")) == SendResult::Closed); // 从未 Start
     CHECK(c.handle().raw() == 0 && !c.handle().valid());
     CHECK(c.Start() == 0);
@@ -238,7 +238,7 @@ void TestConnectSendReceive(const Endpoint& ep)
     const LeakCheck leak;
     EchoServer srv(ep);
     ClientSide cs;
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
     CHECK(c.Start() == 0);
     const ConnectionHandle h = cs.rec.WaitConnected(0);
     CHECK(h.valid() && c.handle() == h);
@@ -265,7 +265,7 @@ void TestReconnectAfterPeerCloses()
     srv.rec.on_message = [](IConnection& c, std::string_view) { c.Close(); };
     std::atomic<int> send_after_closed_in_callback{-1}; // 被钩子引用：要比 cs 活得久（IO 线程到 cs 析构才停）
     ClientSide cs;
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
     cs.rec.on_closed = [&](IConnection&, CloseReason)
     {
         // 断开立即 OnClosed：回调里句柄已清，Send 立即 Closed
@@ -294,7 +294,7 @@ void TestDestroyClientInsideCallback()
     const LeakCheck leak;
     EchoServer srv(*Endpoint::Tcp("127.0.0.1", 0));
     ClientSide cs;
-    auto c = std::make_unique<StreamClient>(GroupAccess::LoopAt(cs.group, 0), srv.server.endpoint(), StreamClientOptions{}, FastPolicy(), cs.rec, cs.factory);
+    auto c = std::make_unique<StreamClient>(cs.group.LoopAt(0), srv.server.endpoint(), StreamClientOptions{}, FastPolicy(), cs.rec, cs.factory);
     std::atomic<bool> destroyed{false};
     cs.rec.on_message = [&](IConnection&, std::string_view)
     {
@@ -319,7 +319,7 @@ void TestConnectFailureObservableThenConnects()
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
     const Endpoint ep = FreeTcpEndpoint();
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
     CHECK(c.Start() == 0);
     CHECK(WaitUntil([&] { return fl.size() >= 3; }));
     for (const auto& [err, retry] : fl.all())
@@ -348,7 +348,7 @@ void TestUdsSidecarRestart()
     FailureLog fl;
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
 
     auto srv = std::make_unique<EchoServer>(ep);
     CHECK(c.Start() == 0);
@@ -434,7 +434,7 @@ void TestConnectTimeout()
     StreamClientOptions co;
     co.connect_timeout = 150ms;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), hole.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), hole.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
     const auto t0 = std::chrono::steady_clock::now();
     CHECK(c.Start() == 0);
     CHECK(WaitUntil([&] { return fl.size() >= 2; }, 5s));
@@ -454,7 +454,7 @@ void TestStopClosesConnectionOnceAndSilences()
     FailureLog fl;
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), srv.server.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), srv.server.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
     c.Stop(); // Idle：空操作
     CHECK(c.Start() == 0);
     const ConnectionHandle h = cs.rec.WaitConnected(0);
@@ -481,7 +481,7 @@ void TestStopDuringBackoffCancelsRetry()
     FailureLog fl;
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
     CHECK(c.Start() == 0);
     CHECK(WaitUntil([&] { return fl.size() >= 2; }));
     c.Stop();
@@ -500,7 +500,7 @@ void TestStopThenStartNeverOverlaps(const Endpoint& ep)
     std::mutex mu;         // 被钩子引用：要比 cs 活得久（cs 的 IO 线程析构时才停）
     std::vector<char> log; // 全局事件顺序：C = OnConnected，X = OnClosed
     ClientSide cs;
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
     cs.rec.on_connected = [&](IConnection&)
     {
         const std::lock_guard lk(mu);
@@ -561,7 +561,7 @@ int RunFatalErrorChild(const char* path)
         if (calls.fetch_add(1) == 0)
             CHECK(self.load()->Start() == 0); // 状态已回到 Idle：回调里直接 Start() 合法
     };
-    StreamClient c(GroupAccess::LoopAt(cs.group, 0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamClient c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
     self = &c;
     CHECK(c.Start() == 0);
     CHECK(WaitUntil([&] { return calls.load() >= 2; }));
@@ -616,7 +616,7 @@ void TestGroupShutdownStopsClient()
     CHECK(group.Start() == 0);
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(GroupAccess::LoopAt(group, 0), srv.server.endpoint(), std::move(co), FastPolicy(), rec, factory);
+    StreamClient c(group.LoopAt(0), srv.server.endpoint(), std::move(co), FastPolicy(), rec, factory);
     CHECK(c.Start() == 0);
     rec.WaitConnected(0);
 
@@ -638,7 +638,7 @@ void TestDestructorWhileConnected()
     EchoServer srv(*Endpoint::Tcp("127.0.0.1", 0));
     ClientSide cs;
     {
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
+        StreamClient c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
     }
@@ -656,7 +656,7 @@ void TestDestructorWhileRetrying()
     {
         StreamClientOptions co;
         co.on_connect_failed = fl.Fn();
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+        StreamClient c(cs.group.LoopAt(0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         CHECK(WaitUntil([&] { return fl.size() >= 1; }));
     }

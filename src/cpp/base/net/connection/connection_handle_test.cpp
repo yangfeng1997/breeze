@@ -22,7 +22,7 @@
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/connection/connection_interface.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/stream/stream_server.h"
 #include "base/net/testing/net_test_util.h"
 
@@ -105,7 +105,7 @@ public:
         group.Shutdown(0ms);
     }
 
-    EventLoop& loop() { return GroupAccess::LoopAt(group, 0); }
+    EventLoop& loop() { return group.LoopAt(0); }
     const Endpoint& ep() const { return srv->endpoint(); }
     bool Drained() { return loop().table().Live() == 0; }
 
@@ -154,7 +154,7 @@ void TestCrossThreadSendAndClose()
     GroupServer s(rec);
     TestClient c(s.ep());
     const ConnectionHandle h = rec.WaitHandle(0);
-    CHECK(h.valid() && h.group() == GroupAccess::Id(s.group) && h.loop() == 0);
+    CHECK(h.valid() && h.group() == s.group.id() && h.loop() == 0);
 
     CHECK(h.Send(Buf("hello")) == SendResult::Ok);
     CHECK(c.RecvFrame() == "hello");

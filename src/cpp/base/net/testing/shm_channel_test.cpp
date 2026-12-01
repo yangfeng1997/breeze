@@ -29,7 +29,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
+#include "base/net/loop/event_loop_group.h"
 #include "base/net/agent/shm/shm_channel_client.h"
 #include "base/net/agent/shm/shm_channel_server.h"
 #include "base/net/agent/shm/shm_protocol.h"
@@ -105,7 +106,7 @@ void TestBudgetYieldsAndResumes()
     LeakCheck leak;
     Env env;
     env.handler.budget.store(1);
-    env.handler.loop = &GroupAccess::LoopAt(env.group, 0);
+    env.handler.loop = &env.group.LoopAt(0);
     ShmChannelClient c = MustConnect(env.ep, "app-budget");
     constexpr std::uint64_t kN = 500;
     for (std::uint64_t i = 0; i < kN; ++i)
@@ -453,13 +454,13 @@ void TestStartAndConnectErrors()
     EchoHandler handler;
 
     // fd 只能经 UDS 传：TCP 端点不收。
-    ShmChannelServer tcp_server(GroupAccess::LoopAt(group, 0), *Endpoint::Tcp("127.0.0.1", 0), {}, handler);
+    ShmChannelServer tcp_server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, handler);
     CHECK(tcp_server.Start() == EPROTONOSUPPORT);
 
     const Endpoint ep = dir.Unix("a.sock");
-    ShmChannelServer first(GroupAccess::LoopAt(group, 0), ep, {}, handler);
+    ShmChannelServer first(group.LoopAt(0), ep, {}, handler);
     CHECK(first.Start() == 0);
-    ShmChannelServer second(GroupAccess::LoopAt(group, 0), ep, {}, handler);
+    ShmChannelServer second(group.LoopAt(0), ep, {}, handler);
     CHECK(second.Start() == EADDRINUSE); // 同一个路径已经有人在监听
 
     // 没人监听的路径。
@@ -737,7 +738,7 @@ int RunCrossProcess()
     EventLoopGroup group(EventLoopGroupOptions{1, 256});
     CHECK(group.Start() == 0);
     EchoHandler handler;
-    ShmChannelServer server(GroupAccess::LoopAt(group, 0), ep, NoRetention(), handler);
+    ShmChannelServer server(group.LoopAt(0), ep, NoRetention(), handler);
     CHECK(server.Start() == 0);
 
     Go(echo);

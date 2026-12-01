@@ -9,7 +9,8 @@
 #include <cstring>
 #include <memory>
 
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
+#include "base/net/loop/event_loop_group.h"
 #include "base/net/agent/agent_router.h"
 #include "base/net/agent/route_table.h"
 #include "base/net/tcp/tcp_client.h"
@@ -59,7 +60,7 @@ struct AgentEnv
         ShmUdsDataPath path;
         path.handler = &router;
         path.factory = codec;
-        server = std::make_unique<ShmChannelServer>(GroupAccess::LoopAt(group, 0), ep, std::move(so), router, path);
+        server = std::make_unique<ShmChannelServer>(group.LoopAt(0), ep, std::move(so), router, path);
         CHECK(server->Start() == 0);
     }
 
@@ -616,7 +617,7 @@ void TestInflightMarkedWhileForwarding()
     ShmUdsDataPath path;
     path.handler = &router;
     path.factory = codec;
-    ShmChannelServer server(GroupAccess::LoopAt(group, 0), ep, Ret(), router, path);
+    ShmChannelServer server(group.LoopAt(0), ep, Ret(), router, path);
     CHECK(server.Start() == 0);
     {
         ShmApp a(ep, kA);
@@ -939,7 +940,7 @@ void TestRemoteLink()
     CHECK(server.Start() == 0);
     const auto actual = TcpEndpoint::From(server.endpoint());
     CHECK(actual.has_value());
-    TcpClient client(GroupAccess::LoopAt(a1.group, 0), *actual, TcpClientOptions{}, ReconnectPolicy{}, link1, link_codec);
+    TcpClient client(a1.group.LoopAt(0), *actual, TcpClientOptions{}, ReconnectPolicy{}, link1, link_codec);
     CHECK(client.Start() == 0);
     // 路由表：a1 认为 201 / 202 在远端（经这条链路）；a2 认为 App 101 在远端（经它这一端的链路）。
     // 路由表只能在路由器所在的 loop 线程上改（这里整条链路还没有流量，直接改是安全的）。

@@ -30,7 +30,7 @@
 
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/stream/stream_client.h"
 #include "base/net/stream/stream_server.h"
 #include "base/net/testing/net_test_util.h"
@@ -125,7 +125,7 @@ void TestEchoOverTls()
         TlsServer s(MustServer(so));
         TlsClientSide cs;
         {
-            StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(MustClient(co)), FastPolicy(), cs.rec, cs.codec);
+            StreamClient c(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(MustClient(co)), FastPolicy(), cs.rec, cs.codec);
             CHECK(c.Start() == 0);
             cs.rec.WaitConnected(0);
             CHECK(c.handle().valid());
@@ -157,7 +157,7 @@ void TestWireHasNoPlaintext()
     {
         Relay relay(s.ep());
         TlsClientSide cs;
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), relay.endpoint(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
+        StreamClient c(cs.group.LoopAt(0), relay.endpoint(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         CHECK(c.Send(Buf(secret)) == SendResult::Ok);
@@ -208,7 +208,7 @@ void TestTlsClientToPlainServerFails()
         fails.emplace_back(e, retry);
     };
     {
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), server.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.codec);
+        StreamClient c(cs.group.LoopAt(0), server.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.codec);
         CHECK(c.Start() == 0);
         CHECK(WaitUntil(
             [&]
@@ -266,7 +266,7 @@ void TestVerificationFailureBacksOffAndRetries()
             fails.emplace_back(e, retry);
         };
         {
-            StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), std::move(co), FastPolicy(), cs.rec, cs.codec);
+            StreamClient c(cs.group.LoopAt(0), s.ep(), std::move(co), FastPolicy(), cs.rec, cs.codec);
             CHECK(c.Start() == 0);
             CHECK(WaitUntil(
                 [&]
@@ -302,7 +302,7 @@ void TestMutualTlsOverStreams()
         co.cert_chain.pem = P().client.cert_pem;
         co.private_key.pem = P().client.key_pem;
         TlsClientSide cs;
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(MustClient(co)), FastPolicy(), cs.rec, cs.codec);
+        StreamClient c(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(MustClient(co)), FastPolicy(), cs.rec, cs.codec);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         CHECK(c.Send(Buf("with-cert")) == SendResult::Ok);
@@ -312,7 +312,7 @@ void TestMutualTlsOverStreams()
     {
         const auto before = s.Failed(HandshakeFailure::Tls);
         TlsClientSide cs;
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
+        StreamClient c(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
         CHECK(c.Start() == 0);
         const auto closed = cs.rec.WaitClosed(0); // 客户端先 OnConnected（握手"完成"），随后被服务端的 alert 关闭
         CHECK(closed.reason == CloseReason::TlsError);
@@ -337,7 +337,7 @@ void TestGracefulCloseOverTls()
     };
     TlsClientSide cs;
     {
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
+        StreamClient c(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         CHECK(c.Send(Buf("hello")) == SendResult::Ok);
@@ -364,7 +364,7 @@ void TestPauseResumeOverTls()
     };
     TlsClientSide cs;
     {
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
+        StreamClient c(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         const ConnectionHandle sh = s.rec.WaitConnected(0);
@@ -389,7 +389,7 @@ void TestIdleTimeoutOverTls()
     TlsServer s(MustServer(ServerOpts(P().server)), 5s, 300ms);
     TlsClientSide cs;
     {
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
+        StreamClient c(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         const auto closed = s.rec.WaitClosed(0, 10s);
@@ -407,7 +407,7 @@ void TestCrossThreadSendOverTls()
     constexpr int kThreads = 4;
     constexpr int kEach = 300;
     {
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
+        StreamClient c(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         std::vector<std::thread> threads;
@@ -441,11 +441,11 @@ void TestBatchedSendsOverTls()
     s.rec.on_message = nullptr; // 不回显
     TlsClientSide cs;
     {
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
+        StreamClient c(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         const ConnectionHandle sh = s.rec.WaitConnected(0);
-        EventLoop& loop = GroupAccess::LoopAt(s.group, 0);
+        EventLoop& loop = s.group.LoopAt(0);
 
         std::size_t total = 0;
         std::uint64_t frames = 0;
@@ -503,11 +503,11 @@ void TestBatchWithOversizePayloadOverTls()
     s.rec.on_message = nullptr;
     TlsClientSide cs;
     {
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
+        StreamClient c(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec, cs.codec);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
         const ConnectionHandle sh = s.rec.WaitConnected(0);
-        EventLoop& loop = GroupAccess::LoopAt(s.group, 0);
+        EventLoop& loop = s.group.LoopAt(0);
         {
             LoopGate gate(loop);
             CHECK(sh.Send(Buf("s0")) == SendResult::Ok);
@@ -554,7 +554,7 @@ void TestBroadcastBacklogMemoryIsBounded()
     const auto cctx = MustClient(ClientOpts(P().ca));
     for (int i = 0; i < kN; ++i)
     {
-        clients.push_back(std::make_unique<StreamClient>(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(cctx), FastPolicy(), cs.rec, cs.codec));
+        clients.push_back(std::make_unique<StreamClient>(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(cctx), FastPolicy(), cs.rec, cs.codec));
         CHECK(clients.back()->Start() == 0);
     }
     std::vector<ConnectionHandle> server_handles;
@@ -607,7 +607,7 @@ void TestManyConcurrentConnections()
         std::vector<std::unique_ptr<StreamClient>> clients;
         for (int i = 0; i < kN; ++i)
         {
-            clients.push_back(std::make_unique<StreamClient>(GroupAccess::LoopAt(cs.group, 0), s.ep(), TlsClientSide::Options(cctx), FastPolicy(), cs.rec, cs.codec));
+            clients.push_back(std::make_unique<StreamClient>(cs.group.LoopAt(0), s.ep(), TlsClientSide::Options(cctx), FastPolicy(), cs.rec, cs.codec));
             CHECK(clients.back()->Start() == 0);
         }
         CHECK(cs.rec.WaitMessages(kN, 30s)); // 每条连接 OnConnected 里发一条、服务端回显
@@ -630,7 +630,7 @@ void TestCertificateReload()
     TlsClientSide cs1;
     {
         // 信任第一个 CA 的客户端：现在能连
-        StreamClient old_client(GroupAccess::LoopAt(cs1.group, 0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs1.rec, cs1.codec);
+        StreamClient old_client(cs1.group.LoopAt(0), s.ep(), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs1.rec, cs1.codec);
         CHECK(old_client.Start() == 0);
         cs1.rec.WaitConnected(0);
 
@@ -638,7 +638,7 @@ void TestCertificateReload()
         std::atomic<int> failures{0};
         auto co = TlsClientSide::Options(MustClient(ClientOpts(P().other_ca)));
         co.on_connect_failed = [&](int, bool) noexcept { failures.fetch_add(1); };
-        StreamClient new_client(GroupAccess::LoopAt(cs.group, 0), s.ep(), std::move(co), FastPolicy(), cs.rec, cs.codec);
+        StreamClient new_client(cs.group.LoopAt(0), s.ep(), std::move(co), FastPolicy(), cs.rec, cs.codec);
         CHECK(new_client.Start() == 0);
         CHECK(WaitUntil([&] { return failures.load() >= 2; }));
         CHECK(cs.rec.connected_count() == 0);
@@ -823,7 +823,7 @@ void TestInteropOpenSslServer()
 
     {
         TlsClientSide cs;
-        StreamClient c(GroupAccess::LoopAt(cs.group, 0), *Endpoint::Tcp("127.0.0.1", port), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec,
+        StreamClient c(cs.group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", port), TlsClientSide::Options(MustClient(ClientOpts(P().ca))), FastPolicy(), cs.rec,
                        cs.codec);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0, 20s); // s_server 起来之前客户端会连不上、退避重试；起来之后握手通过

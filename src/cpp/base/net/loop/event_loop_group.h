@@ -57,6 +57,18 @@ public:
     // 已经在停机（Stopping）或已停机（Stopped）。StreamServer / StreamClient 的 Start 据此区分
     // "group 没起来"（编程错误）与"group 正在 / 已经停了"（回调里 Start() 恰好撞上停机，返回 ESHUTDOWN 即可）。
     // 任意线程可读。
+    // ---- loop 访问（muduo 的 EventLoopThreadPool::getAllLoops / getNextLoop）----
+    // loop 个数：Start 之前是 0。
+    std::size_t size() const noexcept;
+    // 下标越界返回空。任意线程可调（Running 期间 workers_ 不变）。
+    EventLoop* TryLoopAt(std::size_t i) const noexcept;
+    // 下标越界是编程错误。
+    EventLoop& LoopAt(std::size_t i) const;
+    // 连接数最少的 loop（读各表的 Live()，并发时只是近似）。group 不在运行是编程错误。
+    EventLoop& PickLoop() const;
+    // 在 GroupRegistry 里的编号（ConnectionHandle 的 group 位）。
+    std::uint32_t id() const noexcept { return id_; }
+
     bool stopping() const noexcept
     {
         const State s = state_.load(std::memory_order_acquire);
@@ -64,8 +76,6 @@ public:
     }
 
 private:
-    friend struct GroupAccess; // 内部与测试通过 group_access.h 取 loop
-
     enum class State : std::uint8_t
     {
         Idle,

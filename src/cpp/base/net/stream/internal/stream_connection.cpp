@@ -82,7 +82,8 @@ StreamConnection* StreamConnection::Create(EventLoop& loop,
                                            IConnectionHandler& handler,
                                            std::unique_ptr<IFrameCodec> codec,
                                            const ConnectionOptions& options,
-                                           const StreamConnectionExtras& extras)
+                                           const IStreamLayerFactory* layer_factory,
+                                           LayerRole role)
 {
     loop.AssertInLoopThread();
 
@@ -109,9 +110,9 @@ StreamConnection* StreamConnection::Create(EventLoop& loop,
 
     // 选子类。层的工厂不得返回空：创建失败是编程错误，悄悄退化成明文比崩溃更糟。
     std::unique_ptr<IStreamLayer> layer;
-    if (extras.layer != nullptr)
+    if (layer_factory != nullptr)
     {
-        layer = extras.layer->Create(extras.role);
+        layer = layer_factory->Create(role);
         if (layer == nullptr)
             LOG_FATAL("IStreamLayerFactory::Create 返回了空");
     }

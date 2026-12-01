@@ -85,7 +85,7 @@
 #include "base/net/endpoint/peer_info.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/event_loop_thread.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/rudp/internal/kcp_session.h"
 #include "base/net/rudp/rudp_protocol.h"
 #include "base/net/rudp/rudp_server.h"
@@ -176,8 +176,8 @@ bool ParseBool(const std::string& s)
 std::vector<EventLoop*> GroupLoops(EventLoopGroup& group)
 {
     std::vector<EventLoop*> loops;
-    for (std::size_t i = 0; i < GroupAccess::LoopCount(group); ++i)
-        loops.push_back(&GroupAccess::LoopAt(group, i));
+    for (std::size_t i = 0; i < group.size(); ++i)
+        loops.push_back(&group.LoopAt(i));
     return loops;
 }
 
@@ -604,7 +604,7 @@ public:
         // IO 线程的 pthread 句柄：绑核与读它的 CPU 时间要用（EventLoop 不暴露句柄，从 loop 线程里取）。
         std::promise<pthread_t> ready;
         auto fut = ready.get_future();
-        GroupAccess::LoopAt(*group_, 0)
+        group_->LoopAt(0)
             .Post(
                 [cpu, &ready]
                 {
@@ -623,7 +623,7 @@ public:
     }
     pthread_t ServerThread() override { return thread_; }
     std::uint64_t Connections() override { return group_->GetStats().connections; }
-    std::uint64_t Iterations() override { return group_ ? GroupAccess::LoopAt(*group_, 0).Iterations() : 0; }
+    std::uint64_t Iterations() override { return group_ ? group_->LoopAt(0).Iterations() : 0; }
 
 private:
     bool tls_;
@@ -1356,7 +1356,7 @@ public:
             co.connection.high_water_mark = 64u << 20;
             co.tls = tls_ctx_;
             clients_.push_back(std::make_unique<StreamClient>(
-                GroupAccess::LoopAt(*group_, 0), ep_, std::move(co), ReconnectPolicy{20ms, 500ms, 2.0, 0.0}, *handlers_.back(), factory));
+                group_->LoopAt(0), ep_, std::move(co), ReconnectPolicy{20ms, 500ms, 2.0, 0.0}, *handlers_.back(), factory));
             REQUIRE(clients_.back()->Start() == 0);
         }
     }
@@ -1370,7 +1370,7 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (connected_.load(std::memory_order_acquire) < nconns_)
             Die("TLS / WebSocket 客户端没能在 30 秒内全部连接成功（握手失败？看服务端日志）");
-        loop_ = &GroupAccess::LoopAt(*group_, 0);
+        loop_ = &group_->LoopAt(0);
         const int active = Active(nconns_);
         paced_ = period_.count() > 0;
         const bool paced = paced_;
@@ -2070,7 +2070,7 @@ int Storm(const BenchOptions& o)
     for (int i = 0; i < g_io_threads; ++i)
     {
         std::promise<pthread_t> ready;
-        GroupAccess::LoopAt(group, static_cast<std::size_t>(i)).Post([&ready] { ready.set_value(::pthread_self()); });
+        group.LoopAt(static_cast<std::size_t>(i)).Post([&ready] { ready.set_value(::pthread_self()); });
         io_threads.push_back(ready.get_future().get());
     }
 

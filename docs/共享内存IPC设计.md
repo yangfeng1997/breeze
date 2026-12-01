@@ -596,7 +596,7 @@ Hello 里有 `transport`（`UdsOnly` / `ShmPreferred` / `ShmRequired`）与 `fla
 - **发送方身份**：GameserverNew 没有核对 `SrcNodeID` 与握手时的 node 一致；本设计由路由器核对（本机 App 的 `src` 必须等于握手时登记的 NodeId，否则可以冒充别人）。
 - **校验要有下界**：silver-server 旧共享内存队列没有 `length < sizeof(header)` 的检查，相减下溢，一条坏消息堵死队列；GameserverNew 的 UDS 上限 1MB 与 peer 的 16MB 不一致。
 
-**Agent 的路由器（已实现，`base/net/agent/agent_router.h`）**：同一个 `AgentRouter` 既是 `ShmChannelServer` 的 `ShmChannelHandler`（共享内存通道），又是 `ShmUdsDataPath` 与 Agent 之间链路的 `IConnectionHandler`。
+**Agent 的路由器（已实现，`base/net/agent/agent_router.h`）**：同一个 `AgentRouter` 既是 `ShmChannelServer` 的 `IShmChannelHandler`（共享内存通道），又是 `ShmUdsDataPath` 与 Agent 之间链路的 `IConnectionHandler`。
 每条消息的流程：`ParseEnvelope`（先拷头再校验）→ **本机 App 的 `src` 必须等于握手时登记的 NodeId**（否则丢并计 `bad_src`；来自别的 Agent 的链路是受信的，不核对）→ `CheckExpire`（出队时用记录头的入队时刻扣排队时间；
 UDS / 链路的帧没有入队时刻，排队时间记 0）→ `PatchForForward`（拷贝里改 `remaining_ms`、`hops` 加一，到 8 丢弃防环）→ 路由表 `Resolve` → 投递：
 - **本机共享内存的 App**：直接 `TryReserve` 它的 Rx 环、改写过的头与载荷各拷一次、`Commit`，不经中转队列；App 在保留中（Detached）照样写，满了丢并计 `rx_full_detached`；

@@ -19,7 +19,8 @@
 #include "base/logger/logger_macros.h"
 #include "base/net/loop/channel.h"
 #include "base/net/loop/poller.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
+#include "base/net/loop/event_loop_group.h"
 #include "base/net/stream/internal/loop_source.h"
 #include "base/net/agent/shm/shm_protocol.h"
 #include "base/net/stream/internal/acceptor.h"
@@ -93,7 +94,7 @@ struct UdsRegistry final : IConnectionHandler
 
 struct ShmChannelServer::Impl
 {
-    Impl(LoopSource s, Endpoint ep, ShmServerOptions o, ShmChannelHandler& h, ShmUdsDataPath p)
+    Impl(LoopSource s, Endpoint ep, ShmServerOptions o, IShmChannelHandler& h, ShmUdsDataPath p)
         : src(s)
         , endpoint(std::move(ep))
         , options(std::move(o))
@@ -108,7 +109,7 @@ struct ShmChannelServer::Impl
     LoopSource src;
     Endpoint endpoint;
     ShmServerOptions options;
-    ShmChannelHandler& handler;
+    IShmChannelHandler& handler;
     ShmUdsDataPath uds_path;
     std::shared_ptr<UdsRegistry> uds;
 
@@ -1316,7 +1317,7 @@ void ShmServerSession::RunReadable()
 ShmChannelServer::ShmChannelServer(EventLoop& loop,
                                    const Endpoint& endpoint,
                                    ShmServerOptions options,
-                                   ShmChannelHandler& handler,
+                                   IShmChannelHandler& handler,
                                    ShmUdsDataPath uds)
     : endpoint_(endpoint)
     , impl_(std::make_unique<Impl>(LoopSource::Of(loop), endpoint, std::move(options), handler, uds))

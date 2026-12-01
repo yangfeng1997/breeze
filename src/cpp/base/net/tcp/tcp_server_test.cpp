@@ -16,7 +16,7 @@
 
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/stream/internal/stream_socket.h"
 #include "base/net/tcp/tcp_client.h"
 #include "base/net/testing/net_test_util.h"
@@ -88,7 +88,7 @@ void TestServerAndClientEcho()
     CHECK(f.server.endpoint() == bound.endpoint());        // 基类的通用形式一致
 
     EventRecorder cli;
-    TcpClient client(GroupAccess::LoopAt(f.group, 0), bound, {}, ReconnectPolicy{}, cli, f.factory);
+    TcpClient client(f.group.LoopAt(0), bound, {}, ReconnectPolicy{}, cli, f.factory);
     CHECK(client.peer() == bound);
     CHECK(client.Start() == 0);
     const ConnectionHandle h = cli.WaitConnected(0);
@@ -194,7 +194,7 @@ void TestClientTcpOptionsReachConnectedSocket()
     co.tcp.keepalive_interval = 9s;
     co.tcp.keepalive_count = 4;
     co.tcp.tcp_user_timeout = 31000ms;
-    TcpClient client(GroupAccess::LoopAt(f.group, 0), f.server.local_endpoint(), std::move(co), ReconnectPolicy{}, cli, f.factory);
+    TcpClient client(f.group.LoopAt(0), f.server.local_endpoint(), std::move(co), ReconnectPolicy{}, cli, f.factory);
     CHECK(client.Start() == 0);
     cli.WaitConnected(0);
     const int fd = FindTcpSocketWithKeepIdle(41);
@@ -218,7 +218,7 @@ void TestConnectionOptionsReachConnections()
         EventRecorder cli;
         TcpClientOptions co;
         co.connection.idle_timeout = 300ms;
-        TcpClient client(GroupAccess::LoopAt(f.group, 0), f.server.local_endpoint(), std::move(co), ReconnectPolicy{}, cli, f.factory);
+        TcpClient client(f.group.LoopAt(0), f.server.local_endpoint(), std::move(co), ReconnectPolicy{}, cli, f.factory);
         CHECK(client.Start() == 0);
         CHECK(cli.WaitClosed(0).reason == CloseReason::IdleTimeout);
         client.Stop();
@@ -233,7 +233,7 @@ void TestClientConnectTimeoutReachesBase()
     EventRecorder cli;
     TcpClientOptions co;
     co.connect_timeout = 0ms;
-    TcpClient client(GroupAccess::LoopAt(f.group, 0), f.server.local_endpoint(), std::move(co), ReconnectPolicy{}, cli, f.factory);
+    TcpClient client(f.group.LoopAt(0), f.server.local_endpoint(), std::move(co), ReconnectPolicy{}, cli, f.factory);
     CHECK(client.Start() == EINVAL);
 }
 
@@ -258,7 +258,7 @@ void TestConnectFailedCallbackReaches()
         retry = will_retry ? 1 : 0;
         err = e;
     };
-    TcpClient client(GroupAccess::LoopAt(f.group, 0), *TcpEndpoint::From(*closed), std::move(co), ReconnectPolicy{}, cli, f.factory);
+    TcpClient client(f.group.LoopAt(0), *TcpEndpoint::From(*closed), std::move(co), ReconnectPolicy{}, cli, f.factory);
     CHECK(client.Start() == 0);
     CHECK(WaitUntil([&] { return err.load() != 0; }));
     CHECK(err == ECONNREFUSED && retry == 1);

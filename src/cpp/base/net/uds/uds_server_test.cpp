@@ -18,7 +18,7 @@
 
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/stream/internal/stream_socket.h"
 #include "base/net/tcp/tcp_endpoint.h"
 #include "base/net/testing/net_test_util.h"
@@ -100,7 +100,7 @@ void EchoOnce(const UdsEndpoint& ep)
     CHECK(f.server.local_endpoint() == ep);
 
     EventRecorder cli;
-    UdsClient client(GroupAccess::LoopAt(f.group, 0), ep, {}, ReconnectPolicy{}, cli, f.factory);
+    UdsClient client(f.group.LoopAt(0), ep, {}, ReconnectPolicy{}, cli, f.factory);
     CHECK(client.peer() == ep);
     CHECK(client.Start() == 0);
     CHECK(cli.WaitConnected(0).valid());
@@ -182,7 +182,7 @@ void TestConnectionOptionsReachConnections()
         EventRecorder cli;
         UdsClientOptions co;
         co.connection.idle_timeout = 300ms;
-        UdsClient client(GroupAccess::LoopAt(f.group, 0), f.server.local_endpoint(), std::move(co), ReconnectPolicy{}, cli, f.factory);
+        UdsClient client(f.group.LoopAt(0), f.server.local_endpoint(), std::move(co), ReconnectPolicy{}, cli, f.factory);
         CHECK(client.Start() == 0);
         CHECK(cli.WaitClosed(0).reason == CloseReason::IdleTimeout);
         client.Stop();
@@ -198,7 +198,7 @@ void TestClientConnectTimeoutReachesBase()
     EventRecorder cli;
     UdsClientOptions co;
     co.connect_timeout = 0ms;
-    UdsClient client(GroupAccess::LoopAt(f.group, 0), f.server.local_endpoint(), std::move(co), ReconnectPolicy{}, cli, f.factory);
+    UdsClient client(f.group.LoopAt(0), f.server.local_endpoint(), std::move(co), ReconnectPolicy{}, cli, f.factory);
     CHECK(client.Start() == EINVAL);
 }
 
@@ -217,7 +217,7 @@ void TestConnectFailedCallbackReaches()
         retry = will_retry ? 1 : 0;
         err = e;
     };
-    UdsClient client(GroupAccess::LoopAt(f.group, 0), PathIn(dir, "missing.sock"), std::move(co), ReconnectPolicy{}, cli, f.factory);
+    UdsClient client(f.group.LoopAt(0), PathIn(dir, "missing.sock"), std::move(co), ReconnectPolicy{}, cli, f.factory);
     CHECK(client.Start() == 0);
     CHECK(WaitUntil([&] { return err.load() != 0; }));
     CHECK(err == ENOENT && retry == 1);
@@ -240,7 +240,7 @@ void TestStaleSocketFileAndRegularFile()
     {
         Fixture f(ep); // Start 成功：残留被清掉
         EventRecorder cli;
-        UdsClient client(GroupAccess::LoopAt(f.group, 0), ep, {}, ReconnectPolicy{}, cli, f.factory);
+        UdsClient client(f.group.LoopAt(0), ep, {}, ReconnectPolicy{}, cli, f.factory);
         CHECK(client.Start() == 0);
         CHECK(cli.WaitConnected(0).valid());
     }

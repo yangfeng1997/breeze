@@ -41,7 +41,7 @@
 #include "base/net/socket/socket_io.h"
 #include "base/net/loop/connection_table.h"
 #include "base/net/socket/unique_fd.h"
-#include "base/net/stream/internal/lazy_queue.h"
+#include "base/net/stream/internal/outbound_queue.h"
 #include "base/net/stream/stream_layer_interface.h"
 
 namespace breeze
@@ -49,20 +49,13 @@ namespace breeze
 
 class EventLoop;
 
-// 建立连接时的可选项。都不给 = 明文，与以前完全一样。
-struct StreamConnectionExtras
-{
-    // 非空 = 这条连接走分层（TLS）：用它创建层。调用方保证它活得比连接久。
-    const IStreamLayerFactory* layer = nullptr;
-    LayerRole role = LayerRole::Server;
-};
-
 class StreamConnection : public IConnection
 {
 public:
     // 在 loop 的连接表里占一个槽并建出连接（归 loop 持有，回收时销毁），调用方随后调 Establish()。
     // 调用方须在 loop 线程上，且已 table().TryReserve() 成功；
     // codec 由调用方（在本 loop 线程上）从 FrameCodecFactory 创建。
+    // layer 非空 = 这条连接走分层（TLS）：用它按 role 创建层，调用方保证它活得比连接久；不给 = 明文。
     // 选哪个子类：有层，或 codec 要改写出站 payload（traits().encodes_payload）→ LayeredStreamConnection；否则
     // PlainStreamConnection（明文快路径）。
     static StreamConnection* Create(EventLoop& loop,
@@ -71,7 +64,8 @@ public:
                                     IConnectionHandler& handler,
                                     std::unique_ptr<IFrameCodec> codec,
                                     const ConnectionOptions& options,
-                                    const StreamConnectionExtras& extras = {});
+                                    const IStreamLayerFactory* layer = nullptr,
+                                    LayerRole role = LayerRole::Server);
 
     ~StreamConnection() override;
 
@@ -270,7 +264,7 @@ protected:
     Buffer input_buffer_;
     // 发送队列：惰性创建、排空即释放。几乎所有连接的队列永远是空的，而 libstdc++ 的空 std::deque 一构造就是 2 次 new、
     // 576 字节，占每连接约 62% 的内存；现在空队列只占一个指针。empty() 只读这个指针。
-    LazyQueue<PendingFrame> output_queue_;
+    OutboundQueue<PendingFrame> output_queue_;
 
     PeerInfo peer_;
     const ConnectionHandle handle_;

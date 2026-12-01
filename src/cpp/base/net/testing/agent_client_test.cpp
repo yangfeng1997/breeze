@@ -4,7 +4,8 @@
 //
 // 无测试框架依赖：失败即 abort，并发用例带超时。
 
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
+#include "base/net/loop/event_loop_group.h"
 #include "base/net/agent/agent_client.h"
 #include "base/net/agent/agent_server.h"
 #include "base/net/agent/route_table.h"
@@ -54,7 +55,7 @@ struct AppEnv
             const std::lock_guard lk(mu);
             failures.emplace_back(e, retry);
         };
-        client = std::make_unique<AgentClient>(GroupAccess::LoopAt(group, 0), ep, std::move(o), rec);
+        client = std::make_unique<AgentClient>(group.LoopAt(0), ep, std::move(o), rec);
     }
     std::vector<std::pair<int, bool>> Failures()
     {
@@ -221,7 +222,7 @@ void TestNegotiationOutcomes()
         EventLoopGroup g(EventLoopGroupOptions{1, 16});
         CHECK(g.Start() == 0);
         EventRecorder rec;
-        AgentClient tcp(GroupAccess::LoopAt(g, 0), *Endpoint::Tcp("127.0.0.1", 1), Opts("tcp"), rec);
+        AgentClient tcp(g.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 1), Opts("tcp"), rec);
         CHECK(tcp.Start() == EPROTONOSUPPORT);
         CHECK(env.server->stats().opened == 0 && env.server->stats().rejected == 0);
     }
@@ -608,7 +609,7 @@ void TestTxFullReturnsFullAndRecovers()
     CHECK(WaitUntil([&] { return conn.load() != nullptr; }));
 
     env.handler.stall_readable.store(true); // Agent 不再消费 Tx：写满之后不会自己腾出空间
-    EventLoop& loop = GroupAccess::PickLoop(app.group);
+    EventLoop& loop = app.group.PickLoop();
     const std::string chunk(4000, 'f');
     int sent_ok = 0;
     const std::uint64_t full_before = app.group.GetStats().send_full;
@@ -925,7 +926,7 @@ void TestRapidStopStart()
             CHECK(app.client->Start() == 0); // 立刻再来：此时上一条连接多半还没回收
         }
         // Stop / Start 只是往 IO 线程投任务：先用一个同步任务等它们都执行完，再等新的连接（否则看到的还是旧连接的状态）。
-        (void)GroupAccess::PickLoop(app.group).CallSync([] { return 0; });
+        (void)app.group.PickLoop().CallSync([] { return 0; });
         CHECK(WaitUntil([&] { return app.rec.connected_count() == 2 && app.client->handle().valid(); }, 10s));
         CHECK(app.WaitLink(tr == Transport::kUdsOnly ? Link::kUds : Link::kShm));
         // 最终稳定在一条连接上，业务照常收发。
@@ -1062,7 +1063,7 @@ void TestNoCallbacksAfterClientDestroyed()
             auto rec = std::make_unique<EventRecorder>();
             // OnClosed 里睡一会儿：把"客户端析构返回时回调还在进行"这个窗口撑开（见 shm_transport_test 的同名用例）。
             rec->on_closed = [](IConnection&, CloseReason) { std::this_thread::sleep_for(30ms); };
-            auto client = std::make_unique<AgentClient>(GroupAccess::LoopAt(group, 0), env.ep, Opts("life", tr), *rec);
+            auto client = std::make_unique<AgentClient>(group.LoopAt(0), env.ep, Opts("life", tr), *rec);
             CHECK(client->Start() == 0);
             CHECK(WaitUntil([&] { return client->link() != Link::kNone; }));
             CHECK(client->Send(Buf("x")) == SendResult::Ok);

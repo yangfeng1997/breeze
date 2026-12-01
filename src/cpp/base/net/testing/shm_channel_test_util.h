@@ -29,7 +29,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
+#include "base/net/loop/event_loop_group.h"
 #include "base/net/agent/shm/shm_channel_client.h"
 #include "base/net/agent/shm/shm_channel_server.h"
 #include "base/net/agent/shm/shm_protocol.h"
@@ -84,7 +85,7 @@ inline void SpinFor(int us)
     }
 }
 
-class EchoHandler final : public ShmChannelHandler
+class EchoHandler final : public IShmChannelHandler
 {
 public:
     struct Admit
@@ -331,7 +332,7 @@ struct Env
             path.handler = &uds_events;
             path.factory = uds_codec;
         }
-        server = std::make_unique<ShmChannelServer>(GroupAccess::LoopAt(group, 0), ep, std::move(opts), handler, path);
+        server = std::make_unique<ShmChannelServer>(group.LoopAt(0), ep, std::move(opts), handler, path);
         CHECK(server->Start() == 0);
     }
 
@@ -339,7 +340,7 @@ struct Env
     template <typename Fn>
     auto OnLoop(Fn&& fn)
     {
-        return GroupAccess::PickLoop(group).CallSync(std::forward<Fn>(fn));
+        return group.PickLoop().CallSync(std::forward<Fn>(fn));
     }
 
     // Agent 一侧往某个通道的 Rx 环写一条消息（载荷按 Fill 生成）。返回写进去没有（通道不在 / 环满了是 false）。

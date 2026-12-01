@@ -13,7 +13,7 @@
 
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/stream/stream_server.h"
 #include "base/net/testing/net_test_util.h"
 
@@ -146,7 +146,7 @@ void TestPausedConnectionNoticesFinOnResume()
     const ConnectionHandle h = f.rec.WaitConnected(0);
     c.SendFrame("x");
     CHECK(WaitUntil([&] { return f.Paused() == 1; }));
-    EventLoop& loop = GroupAccess::LoopAt(f.group, 0);
+    EventLoop& loop = f.group.LoopAt(0);
     const std::uint64_t iters_before = loop.Iterations();
     c.Close();
     std::this_thread::sleep_for(150ms);

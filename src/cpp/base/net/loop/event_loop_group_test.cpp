@@ -16,7 +16,7 @@
 #include <thread>
 #include <vector>
 
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/loop/group_registry.h"
 #include "base/net/testing/net_test_util.h"
 
@@ -58,15 +58,15 @@ void TestEachLoopRunsOnItsOwnThread()
     EventLoopGroup g({kLoops, 64});
     CHECK(g.Start() == 0);
     CHECK(g.running());
-    CHECK(GroupAccess::LoopCount(g) == kLoops);
-    CHECK(GroupRegistry::Global().Find(GroupAccess::Id(g)) == &g);
+    CHECK(g.size() == kLoops);
+    CHECK(GroupRegistry::Global().Find(g.id()) == &g);
 
     std::mutex mu;
     std::set<std::thread::id> tids;
     for (std::uint32_t i = 0; i < kLoops; ++i)
     {
-        EventLoop& l = GroupAccess::LoopAt(g, i);
-        CHECK(l.options().group_id == GroupAccess::Id(g) && l.options().index == i);
+        EventLoop& l = g.LoopAt(i);
+        CHECK(l.options().group_id == g.id() && l.options().index == i);
         RunOnLoop(l,
                   [&]
                   {
@@ -76,7 +76,7 @@ void TestEachLoopRunsOnItsOwnThread()
     }
     CHECK(tids.size() == kLoops);
     CHECK(tids.count(std::this_thread::get_id()) == 0);
-    CHECK(GroupAccess::TryLoopAt(g, kLoops) == nullptr);
+    CHECK(g.TryLoopAt(kLoops) == nullptr);
 }
 
 void TestShutdownIsIdempotentAndUnregisters()
@@ -84,7 +84,7 @@ void TestShutdownIsIdempotentAndUnregisters()
     const LeakCheck leak;
     EventLoopGroup g({2, 64});
     CHECK(g.Start() == 0);
-    const std::uint32_t id = GroupAccess::Id(g);
+    const std::uint32_t id = g.id();
     g.Shutdown(0ms);
     CHECK(!g.running());
     CHECK(GroupRegistry::Global().Find(id) == nullptr); // 之后句柄解析不到
@@ -99,7 +99,7 @@ void TestDestructorStopsEverything()
     {
         EventLoopGroup g({3, 64});
         CHECK(g.Start() == 0);
-        id = GroupAccess::Id(g);
+        id = g.id();
     }
     CHECK(GroupRegistry::Global().Find(id) == nullptr);
 }
@@ -130,18 +130,18 @@ void TestPickLoopChoosesLeastLoaded()
 {
     EventLoopGroup g({3, 16});
     CHECK(g.Start() == 0);
-    EventLoop& l0 = GroupAccess::LoopAt(g, 0);
-    EventLoop& l1 = GroupAccess::LoopAt(g, 1);
-    EventLoop& l2 = GroupAccess::LoopAt(g, 2);
+    EventLoop& l0 = g.LoopAt(0);
+    EventLoop& l1 = g.LoopAt(1);
+    EventLoop& l2 = g.LoopAt(2);
 
     CHECK(l0.table().TryReserve());
     CHECK(l0.table().TryReserve());
     CHECK(l1.table().TryReserve());
-    CHECK(&GroupAccess::PickLoop(g) == &l2); // 0 个
+    CHECK(&g.PickLoop() == &l2); // 0 个
 
     for (int i = 0; i < 3; ++i)
         CHECK(l2.table().TryReserve());
-    CHECK(&GroupAccess::PickLoop(g) == &l1); // 1 个
+    CHECK(&g.PickLoop() == &l1); // 1 个
 
     for (EventLoop* l : {&l0, &l1, &l2})
         while (l->table().Live() > 0)

@@ -1,7 +1,7 @@
-// LazyQueue：空的时候不分配、第一次入队才分配、弹空即释放、保序、释放之后能再用、能装只移动的元素。
+// OutboundQueue：空的时候不分配、第一次入队才分配、弹空即释放、保序、释放之后能再用、能装只移动的元素。
 // 用全局 operator new / delete 的计数证明"不分配 / 已释放"。无测试框架依赖：失败即 abort。
 
-#include "base/net/stream/internal/lazy_queue.h"
+#include "base/net/stream/internal/outbound_queue.h"
 
 #include <atomic>
 #include <cstdio>
@@ -43,7 +43,7 @@ void operator delete(void* p) noexcept
 }
 void operator delete(void* p, std::size_t) noexcept { operator delete(p); }
 
-using breeze::LazyQueue;
+using breeze::OutboundQueue;
 
 namespace
 {
@@ -52,7 +52,7 @@ void TestEmptyDoesNotAllocate()
 {
     const long before = g_allocs.load();
     {
-        LazyQueue<std::string> q;
+        OutboundQueue<std::string> q;
         CHECK(q.empty() && q.size() == 0);
     }
     CHECK(g_allocs.load() == before); // 构造、查询、析构都没有分配
@@ -61,7 +61,7 @@ void TestEmptyDoesNotAllocate()
 void TestFirstPushAllocatesAndLastPopFrees()
 {
     const long live0 = Live();
-    LazyQueue<int> q;
+    OutboundQueue<int> q;
     q.emplace_back(1);
     CHECK(!q.empty() && q.size() == 1);
     CHECK(Live() > live0); // 第一次入队才分配
@@ -76,7 +76,7 @@ void TestFirstPushAllocatesAndLastPopFrees()
 void TestFifoOrderAndIteration()
 {
     const long live0 = Live();
-    LazyQueue<int> q;
+    OutboundQueue<int> q;
     for (int i = 0; i < 1000; ++i) // 跨好几个 deque 节点
         q.emplace_back(i);
     CHECK(q.size() == 1000);
@@ -96,7 +96,7 @@ void TestFifoOrderAndIteration()
 void TestReuseAfterRelease()
 {
     const long live0 = Live();
-    LazyQueue<std::string> q;
+    OutboundQueue<std::string> q;
     for (int round = 0; round < 1000; ++round)
     {
         q.emplace_back("a" + std::to_string(round));
@@ -121,7 +121,7 @@ void TestEmplaceReturnsReferenceToTheNewElement()
         int a = 0;
         std::string s;
     };
-    LazyQueue<Item> q;
+    OutboundQueue<Item> q;
     Item& x = q.emplace_back();
     x.a = 7;
     x.s = "seven";
@@ -135,7 +135,7 @@ void TestMoveOnlyElement()
 {
     const long live0 = Live();
     {
-        LazyQueue<std::unique_ptr<int>> q;
+        OutboundQueue<std::unique_ptr<int>> q;
         q.emplace_back(std::make_unique<int>(41));
         q.emplace_back(std::make_unique<int>(42));
         CHECK(*q.front() == 41);
@@ -156,6 +156,6 @@ int main()
     TestReuseAfterRelease();
     TestEmplaceReturnsReferenceToTheNewElement();
     TestMoveOnlyElement();
-    std::puts("lazy_queue_test: ok");
+    std::puts("outbound_queue_test: ok");
     return 0;
 }

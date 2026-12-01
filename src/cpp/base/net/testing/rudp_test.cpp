@@ -11,7 +11,7 @@
 #include <thread>
 
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/rudp/rudp_client.h"
 #include "base/net/rudp/rudp_server.h"
 #include "base/net/tcp/tcp_server.h"
@@ -63,7 +63,7 @@ struct Env
         CHECK(t.has_value());
         o.ticket = *t;
         return std::make_unique<RUdpClient>(
-            GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(via != nullptr ? *via : server->endpoint()), std::move(o), rec);
+            group.LoopAt(0), *RUdpEndpoint::From(via != nullptr ? *via : server->endpoint()), std::move(o), rec);
     }
 
     // 建一个客户端并连上，返回时两端都已 OnConnected。
@@ -627,7 +627,7 @@ void TestShutdownWithLiveTraffic()
             RUdpClientOptions o;
             o.ticket = *server.IssueTicket(30s);
             clients.push_back(
-                std::make_unique<RUdpClient>(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(server.endpoint()), std::move(o), cli));
+                std::make_unique<RUdpClient>(group.LoopAt(0), *RUdpEndpoint::From(server.endpoint()), std::move(o), cli));
             CHECK(clients.back()->Start() == 0);
         }
         for (int i = 0; i < 8; ++i)
@@ -742,7 +742,7 @@ void TestSharesGroupWithTcp()
     TestClient tc(tcp.endpoint());
     RUdpClientOptions o;
     o.ticket = *rudp.IssueTicket(30s);
-    RUdpClient rc(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(rudp.endpoint()), std::move(o), rudp_cli);
+    RUdpClient rc(group.LoopAt(0), *RUdpEndpoint::From(rudp.endpoint()), std::move(o), rudp_cli);
     CHECK(rc.Start() == 0);
     rudp_cli.WaitConnected(0);
 
@@ -832,7 +832,7 @@ void TestPendingBytesAccounting()
     co.rudp.send_window = 4;
     auto c = env.Connected(cli, std::move(co), &proxy.endpoint());
     const ConnectionHandle h = c->handle();
-    EventLoop& loop = GroupAccess::LoopAt(env.group, h.loop());
+    EventLoop& loop = env.group.LoopAt(h.loop());
     proxy.SetRules({.blackhole = true}); // 发出去没人确认，窗口不会再空出来
     for (int i = 0; i < 10; ++i)
         CHECK(c->Send(Buf(std::string(1000, 'p'))) == SendResult::Ok);

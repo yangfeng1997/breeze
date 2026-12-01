@@ -24,7 +24,7 @@
 
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/testing/net_test_util.h"
 
 using namespace breeze;
@@ -198,7 +198,7 @@ void TestFirstSendViewFlushesBeforeGracefulClose()
         StreamServerOptions options;
         options.connection.high_water_mark = 8u << 20;
         Fixture f(endpoint, {1, 8}, std::move(options), false);
-        EventLoop& loop = GroupAccess::LoopAt(f.group, 0);
+        EventLoop& loop = f.group.LoopAt(0);
         std::size_t frames = 0;
         f.rec.on_message = [](IConnection& c, std::string_view request)
         {
@@ -249,9 +249,9 @@ void TestConnectionsSpreadAcrossLoops()
     CHECK(WaitUntil([&] { return f.rec.connected_count() == 16; }));
 
     std::size_t lo = SIZE_MAX, hi = 0;
-    for (std::size_t i = 0; i < GroupAccess::LoopCount(f.group); ++i)
+    for (std::size_t i = 0; i < f.group.size(); ++i)
     {
-        const std::size_t n = GroupAccess::LoopAt(f.group, i).table().Live();
+        const std::size_t n = f.group.LoopAt(i).table().Live();
         lo = std::min(lo, n);
         hi = std::max(hi, n);
     }

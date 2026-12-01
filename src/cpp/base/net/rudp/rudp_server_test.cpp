@@ -17,7 +17,7 @@
 #include <thread>
 
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/testing/net_test_util.h"
 #include "base/net/testing/rudp_test_util.h"
 
@@ -94,8 +94,8 @@ struct Fixture
     // 所有 loop 都跑过一遍任务：此前 Post 的任务（比如 Stop）已经执行。
     void Barrier()
     {
-        for (std::size_t i = 0; i < GroupAccess::LoopCount(group); ++i)
-            RunOnLoop(GroupAccess::LoopAt(group, i), [] {});
+        for (std::size_t i = 0; i < group.size(); ++i)
+            RunOnLoop(group.LoopAt(i), [] {});
     }
 };
 
@@ -124,7 +124,7 @@ void TestReusePortDistributionAffinityAndPortZero()
         const auto handle = f.rec.WaitConnected(static_cast<std::size_t>(i));
         loops.insert(handle.loop());
         CHECK(handle.loop() < 4);
-        CHECK(GroupAccess::LoopAt(f.group, handle.loop()).ConnectionCount() != 0);
+        CHECK(f.group.LoopAt(handle.loop()).ConnectionCount() != 0);
         for (int n = 0; n < 3; ++n)
         {
             SendHello(raw, f.ep(), ticket);
@@ -178,8 +178,8 @@ void TestReusePortTicketConsumedAtomically()
         const auto* g = group.load(std::memory_order_acquire);
         CHECK(g && info.endpoint);
         std::uint32_t index = UINT32_MAX;
-        for (std::size_t i = 0; i < GroupAccess::LoopCount(*g); ++i)
-            if (GroupAccess::LoopAt(*g, i).InLoopThread())
+        for (std::size_t i = 0; i < g->size(); ++i)
+            if (g->LoopAt(i).InLoopThread())
                 index = static_cast<std::uint32_t>(i);
         CHECK(index != UINT32_MAX);
         const std::lock_guard lk(mu);
@@ -325,8 +325,8 @@ void TestReusePortPartialStartRollback()
     fillers.clear();
     CHECK(server.Start() == 0);
     server.Stop();
-    for (std::size_t i = 0; i < GroupAccess::LoopCount(group); ++i)
-        RunOnLoop(GroupAccess::LoopAt(group, i), [] {});
+    for (std::size_t i = 0; i < group.size(); ++i)
+        RunOnLoop(group.LoopAt(i), [] {});
     group.Shutdown(1s);
 }
 
@@ -1146,8 +1146,8 @@ void TestTickIntervalDrivesLatency()
 std::uint64_t LoopIterations(const EventLoopGroup& g)
 {
     std::uint64_t n = 0;
-    for (std::size_t i = 0; i < GroupAccess::LoopCount(g); ++i)
-        n += GroupAccess::LoopAt(g, i).Iterations();
+    for (std::size_t i = 0; i < g.size(); ++i)
+        n += g.LoopAt(i).Iterations();
     return n;
 }
 

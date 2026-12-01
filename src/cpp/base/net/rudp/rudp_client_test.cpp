@@ -12,7 +12,7 @@
 #include <thread>
 
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
 #include "base/net/testing/net_test_util.h"
 #include "base/net/testing/rudp_test_util.h"
 
@@ -148,7 +148,7 @@ struct Fixture
 
     std::unique_ptr<RUdpClient> MakeClient(RUdpClientOptions o)
     {
-        return std::make_unique<RUdpClient>(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(server.local()), std::move(o), rec);
+        return std::make_unique<RUdpClient>(group.LoopAt(0), *RUdpEndpoint::From(server.local()), std::move(o), rec);
     }
 
     // 启动并完成握手：返回 Hello 里的客户端地址。
@@ -287,7 +287,7 @@ void TestConnRefusedReportedAtTimeout()
     auto o = f.Options(f.Ticket());
     o.connect_timeout = 600ms;
     o.hello_interval = 100ms;
-    RUdpClient c(GroupAccess::LoopAt(f.group, 0), RUdpLoopback(dead_port), std::move(o), f.rec);
+    RUdpClient c(f.group.LoopAt(0), RUdpLoopback(dead_port), std::move(o), f.rec);
     CHECK(c.Start() == 0);
     CHECK(WaitUntil([&] { return f.failures.size() == 1; }, 5s));
     CHECK(f.failures.at(0).err == ECONNREFUSED);
@@ -306,7 +306,7 @@ void TestServerStartsLate()
     auto o = f.Options(t);
     o.connect_timeout = 5s;
     o.hello_interval = 100ms;
-    RUdpClient c(GroupAccess::LoopAt(f.group, 0), RUdpLoopback(port), std::move(o), f.rec);
+    RUdpClient c(f.group.LoopAt(0), RUdpLoopback(port), std::move(o), f.rec);
     CHECK(c.Start() == 0);
     std::this_thread::sleep_for(400ms); // 这期间 Hello 都撞上 ICMP 不可达
     CHECK(f.failures.size() == 0);
@@ -489,7 +489,7 @@ void TestStartAfterShutdown()
     t.conv = 5;
     RUdpClientOptions o;
     o.ticket = t;
-    RUdpClient c(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(server.local()), std::move(o), rec);
+    RUdpClient c(group.LoopAt(0), *RUdpEndpoint::From(server.local()), std::move(o), rec);
     group.Shutdown(1s);
     CHECK(c.Start() == ESHUTDOWN);
 }
@@ -640,7 +640,7 @@ void TestIcmpWhenConnectedDoesNotClose()
     RUdpClientOptions o;
     o.ticket = t;
     o.ping_interval = 50ms;
-    RUdpClient c(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(server->local()), std::move(o), rec);
+    RUdpClient c(group.LoopAt(0), *RUdpEndpoint::From(server->local()), std::move(o), rec);
     CHECK(c.Start() == 0);
     const auto h = RecvHello(*server);
     CHECK(h.has_value());
@@ -669,7 +669,7 @@ void TestDestroyWhileConnected()
     {
         RUdpClientOptions o;
         o.ticket = t;
-        RUdpClient c(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(server.local()), std::move(o), rec);
+        RUdpClient c(group.LoopAt(0), *RUdpEndpoint::From(server.local()), std::move(o), rec);
         CHECK(c.Start() == 0);
         const auto h = RecvHello(server);
         CHECK(h.has_value());
@@ -699,7 +699,7 @@ void TestDestroyDuringHandshake()
         RUdpClientOptions o;
         o.ticket = t;
         o.hello_interval = 50ms;
-        RUdpClient c(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(server.local()), std::move(o), rec);
+        RUdpClient c(group.LoopAt(0), *RUdpEndpoint::From(server.local()), std::move(o), rec);
         CHECK(c.Start() == 0);
         CHECK(RecvHello(server).has_value());
     }
@@ -725,8 +725,8 @@ void TestGroupShutdown()
     RUdpClientOptions o1, o2;
     o1.ticket = t1;
     o2.ticket = t2;
-    RUdpClient connected(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(server.local()), std::move(o1), rec);
-    RUdpClient pending(GroupAccess::LoopAt(group, 0), *RUdpEndpoint::From(server.local()), std::move(o2), rec);
+    RUdpClient connected(group.LoopAt(0), *RUdpEndpoint::From(server.local()), std::move(o1), rec);
+    RUdpClient pending(group.LoopAt(0), *RUdpEndpoint::From(server.local()), std::move(o2), rec);
     CHECK(connected.Start() == 0);
     const auto h = RecvHello(server);
     CHECK(h.has_value() && h->conv == t1.conv);

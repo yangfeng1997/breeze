@@ -12,7 +12,6 @@
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/loop/group_access.h"
 #include "base/net/tcp/tcp_client.h"
 #include "base/net/tcp/tcp_server.h"
 #include "base/net/testing/net_test_util.h"
@@ -110,14 +109,14 @@ void TestBaseWithWorkers()
     CHECK(server.Start() == 0);
     std::thread loop_thread([&] { base.Run(); });
 
-    TcpClient client(GroupAccess::LoopAt(clients, 0), server.local_endpoint(), {}, ReconnectPolicy{}, cli, factory);
+    TcpClient client(clients.LoopAt(0), server.local_endpoint(), {}, ReconnectPolicy{}, cli, factory);
     CHECK(client.Start() == 0);
     const ConnectionHandle ch = cli.WaitConnected(0);
     CHECK(client.Send(Buf("hi")) == SendResult::Ok);
     CHECK(cli.WaitMessages(1));
 
     const ConnectionHandle sh = srv.WaitConnected(0);
-    CHECK(sh.group() == GroupAccess::Id(workers)); // 连接在 workers 上
+    CHECK(sh.group() == workers.id()); // 连接在 workers 上
     CHECK(sh.group() != base.MakeHandle(0, 0).group());
     CHECK(base.table().Live() == 0);               // base 只负责 accept
     (void)ch;

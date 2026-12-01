@@ -2,7 +2,7 @@
 // 解析信封、核对身份、判过期、查路由表，再投递到目的地：本机另一个 App 的 Rx 环 / 仅 UDS 连接，或通向别的 Agent 的链路。
 // 信封格式见 envelope.h，路由表见 route_table.h，设计与取舍见 docs/共享内存IPC设计.md §4 / §10。
 //
-// 使用：同一个 AgentRouter 同时作为 ShmChannelServer 的 ShmChannelHandler（共享内存通道）和 ShmUdsDataPath 的
+// 使用：同一个 AgentRouter 同时作为 ShmChannelServer 的 IShmChannelHandler（共享内存通道）和 ShmUdsDataPath 的
 // IConnectionHandler（仅 UDS 的 App）；Agent 之间的链路（TcpServer / TcpClient 等）也用它当 IConnectionHandler。
 // **路由器全部跑在一个 EventLoop 线程上**：ShmChannelServer 的通道与回调本来就都在 accept 所在的那个 loop 上，
 // 所以 Agent 进程的 EventLoopGroup 要配 io_threads = 1（路由表与对端表都是单线程访问，不加锁）。
@@ -76,12 +76,12 @@ struct AgentRouterStats
     std::uint64_t local_nodes = 0;     // 此刻登记的本机 Node 数
 };
 
-class AgentRouter final : public ShmChannelHandler, public IConnectionHandler
+class AgentRouter final : public IShmChannelHandler, public IConnectionHandler
 {
 public:
     explicit AgentRouter(RouteTable& table, AgentRouterOptions options = {});
 
-    // ---- ShmChannelHandler（共享内存的通道）----
+    // ---- IShmChannelHandler（共享内存的通道）----
     int OnAdmit(const ShmAdmitRequest&) noexcept override;
     void OnOpened(ShmServerChannel&) noexcept override;
     bool OnReadable(ShmServerChannel&) noexcept override;

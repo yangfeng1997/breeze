@@ -224,7 +224,8 @@ void Connector::OnSocketConnected(UniqueFd fd)
                                                    forwarder_,
                                                    factory_(),
                                                    conn_options_,
-                                                   {.layer = tls_.get(), .role = LayerRole::Client});
+                                                   tls_.get(),
+                                                   LayerRole::Client);
     // 句柄、Connected、退避重置都等握手完成（OnEstablished，在 OnConnected 之前）才做；没有握手的连接就在下面的 Establish 里。
     phase_ = Phase::Handshaking;
     handshaking_handle_ = c->handle();

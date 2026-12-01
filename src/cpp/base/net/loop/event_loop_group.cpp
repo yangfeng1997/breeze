@@ -7,7 +7,6 @@
 #include "base/logger/logger_macros.h"
 #include "base/net/connection/connection_handle.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/loop/group_access.h"
 #include "base/net/loop/group_registry.h"
 #include "base/thread/thread.h"
 
@@ -154,33 +153,33 @@ NetStats EventLoopGroup::GetStats() const
     return out;
 }
 
-// ---- GroupAccess ----
+// ---- loop 访问 ----
 
-std::size_t GroupAccess::LoopCount(const EventLoopGroup& g) noexcept { return g.workers_.size(); }
+std::size_t EventLoopGroup::size() const noexcept { return workers_.size(); }
 
-EventLoop* GroupAccess::TryLoopAt(const EventLoopGroup& g, std::size_t i) noexcept
+EventLoop* EventLoopGroup::TryLoopAt(std::size_t i) const noexcept
 {
-    return i < g.workers_.size() ? &g.workers_[i]->loop : nullptr;
+    return i < workers_.size() ? &workers_[i]->loop : nullptr;
 }
 
-EventLoop& GroupAccess::LoopAt(const EventLoopGroup& g, std::size_t i)
+EventLoop& EventLoopGroup::LoopAt(std::size_t i) const
 {
-    EventLoop* l = TryLoopAt(g, i);
+    EventLoop* l = TryLoopAt(i);
     if (l == nullptr)
-        LOG_FATAL("EventLoopGroup 的 loop 下标越界 i={} n={}", i, g.workers_.size());
+        LOG_FATAL("EventLoopGroup 的 loop 下标越界 i={} n={}", i, workers_.size());
     return *l;
 }
 
-EventLoop& GroupAccess::PickLoop(const EventLoopGroup& g)
+EventLoop& EventLoopGroup::PickLoop() const
 {
     // 只在从未 Start 过时是编程错误：Shutdown 期间（Stopping）accept 线程里仍可能走到这里，选到的 loop 会拒绝新连接。
-    if (g.workers_.empty())
+    if (workers_.empty())
         LOG_FATAL("EventLoopGroup 尚未 Start，不能选 loop");
-    EventLoop* best = &g.workers_[0]->loop;
+    EventLoop* best = &workers_[0]->loop;
     std::size_t best_live = best->ConnectionCount();
-    for (std::size_t i = 1; i < g.workers_.size(); ++i)
+    for (std::size_t i = 1; i < workers_.size(); ++i)
     {
-        EventLoop& l = g.workers_[i]->loop;
+        EventLoop& l = workers_[i]->loop;
         if (const std::size_t live = l.ConnectionCount(); live < best_live)
         {
             best = &l;

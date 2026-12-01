@@ -6,7 +6,8 @@
 
 #include "base/logger/logger.h"
 #include "base/logger/logger_macros.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop.h"
+#include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/release_when.h"
 #include "base/net/stream/internal/connector.h"
 #include "base/net/stream/internal/loop_source.h"

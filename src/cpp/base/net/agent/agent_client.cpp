@@ -20,7 +20,7 @@
 #include "base/net/loop/channel.h"
 #include "base/net/loop/poller.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/loop/group_access.h"
+#include "base/net/loop/event_loop_group.h"
 #include "base/net/stream/internal/loop_source.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/stream/internal/backoff.h"
