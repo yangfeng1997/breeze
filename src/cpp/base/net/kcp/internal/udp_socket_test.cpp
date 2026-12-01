@@ -2,7 +2,7 @@
 // ICMP 错误上报、Close 与端口释放、套接字缓冲、字节统计。
 // loop 由测试线程自己 RunOnce 驱动，单线程、结果可复现。无测试框架依赖：失败即 abort。
 
-#include "base/net/rudp/internal/udp_socket.h"
+#include "base/net/kcp/internal/udp_socket.h"
 
 #include <sys/socket.h>
 
@@ -13,7 +13,7 @@
 
 #include "base/net/loop/event_loop.h"
 #include "base/net/socket/socket_address.h"
-#include "base/net/testing/rudp_test_util.h"
+#include "base/net/testing/kcp_test_util.h"
 
 using namespace breeze;
 using namespace breeze::testing;
@@ -95,7 +95,7 @@ struct Loop
 
 std::unique_ptr<UdpSocket> OpenServer(Loop& l,
                                       Recorder& rec,
-                                      const RUdpOptions& o = {},
+                                      const KcpOptions& o = {},
                                       const Endpoint& ep = Loopback())
 {
     std::unique_ptr<UdpSocket> s;
@@ -104,7 +104,7 @@ std::unique_ptr<UdpSocket> OpenServer(Loop& l,
     return s;
 }
 
-std::unique_ptr<UdpSocket> OpenClient(Loop& l, Recorder& rec, const Endpoint& peer, const RUdpOptions& o = {})
+std::unique_ptr<UdpSocket> OpenClient(Loop& l, Recorder& rec, const Endpoint& peer, const KcpOptions& o = {})
 {
     std::unique_ptr<UdpSocket> s;
     CHECK(UdpSocket::OpenClient(l.loop, peer, o, rec, s) == 0);
@@ -323,7 +323,7 @@ void TestClose()
     CHECK(rec.size() == 0); // 关了就不再收
 
     std::unique_ptr<UdpSocket> again;
-    CHECK(UdpSocket::OpenServer(l.loop, ep, RUdpOptions{}, rec, again) == 0); // 端口已释放
+    CHECK(UdpSocket::OpenServer(l.loop, ep, KcpOptions{}, rec, again) == 0); // 端口已释放
 }
 
 void TestOpenErrors()
@@ -332,11 +332,11 @@ void TestOpenErrors()
     Recorder rec;
     auto s = OpenServer(l, rec);
     std::unique_ptr<UdpSocket> second;
-    CHECK(UdpSocket::OpenServer(l.loop, s->local(), RUdpOptions{}, rec, second) == EADDRINUSE);
+    CHECK(UdpSocket::OpenServer(l.loop, s->local(), KcpOptions{}, rec, second) == EADDRINUSE);
     CHECK(second == nullptr);
     const auto tcp = Endpoint::Tcp("127.0.0.1", 0);
-    CHECK(UdpSocket::OpenServer(l.loop, *tcp, RUdpOptions{}, rec, second) == EPROTONOSUPPORT);
-    CHECK(UdpSocket::OpenClient(l.loop, *tcp, RUdpOptions{}, rec, second) == EPROTONOSUPPORT);
+    CHECK(UdpSocket::OpenServer(l.loop, *tcp, KcpOptions{}, rec, second) == EPROTONOSUPPORT);
+    CHECK(UdpSocket::OpenClient(l.loop, *tcp, KcpOptions{}, rec, second) == EPROTONOSUPPORT);
     CHECK(second == nullptr);
 }
 
@@ -353,10 +353,10 @@ void TestSocketBuffers()
 {
     Loop l;
     Recorder rec;
-    RUdpOptions small;
+    KcpOptions small;
     small.socket_recv_buffer = 4096;
     auto a = OpenServer(l, rec, small);
-    RUdpOptions dflt;
+    KcpOptions dflt;
     dflt.socket_recv_buffer = 0;
     auto b = OpenServer(l, rec, dflt);
     CHECK(RecvBuf(a->fd()) < 20000);
@@ -388,7 +388,7 @@ void TestIPv6()
     Recorder rec;
     const auto ep = Endpoint::Udp("::1", 0);
     std::unique_ptr<UdpSocket> s;
-    const int rc = UdpSocket::OpenServer(l.loop, *ep, RUdpOptions{}, rec, s);
+    const int rc = UdpSocket::OpenServer(l.loop, *ep, KcpOptions{}, rec, s);
     if (rc == EADDRNOTAVAIL || rc == EAFNOSUPPORT)
     {
         std::puts("udp_socket_test: 本机没有 IPv6，跳过 TestIPv6");

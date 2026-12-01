@@ -1,11 +1,11 @@
 #!/bin/bash
 # 跑完整基线矩阵：传输(tcp/uds/udp) × 消息大小(64/1024) × 连接数(1/64/10000) × 实现。
 #   tcp：raw / muduo / breeze / breeze-fixed / breeze-mainloop；uds：raw / breeze / breeze-fixed / breeze-mainloop；
-#   udp：raw-udp（裸 UDP 回显，UDP 的上限）/ rudp（本库，flush_on_send）/ rudp-mainloop（同 rudp，经主循环）/ rudp-batched（本库默认的批量配置）。
+#   udp：raw-udp（裸 UDP 回显，UDP 的上限）/ kcp（本库，flush_on_send）/ kcp-mainloop（同 kcp，经主循环）/ kcp-batched（本库默认的批量配置）。
 # TRANSPORTS 选传输（默认 "tcp uds udp"）；udp 与 tcp 都跑时，汇总里多一张 TCP 与 UDP 的对照表。
 # tls / ws / wss 只有 breeze 一个实现（需要 BREEZE_BUILD_NET_TLS=ON），例：TRANSPORTS="tls wss" bench/run_baseline.sh
 # 主矩阵之外还有一组"会话多、活跃少"（SCALE=1，默认开）：10000 条连接已建立、只有 64 条 ping-pong，
-# 测空闲会话对活跃连接的拖累（rudp 每 10ms 一拍的定时器要走遍所有会话，TCP 的空闲连接不占 CPU）。
+# 测空闲会话对活跃连接的拖累（kcp 每 10ms 一拍的定时器要走遍所有会话，TCP 的空闲连接不占 CPU）。
 # UDP 没有背压：连接数一多，服务端接收缓冲（内核封顶约 416KB）装不下，多出来的请求被丢、靠重传补，
 # 结果里的 drops_per_s 是测量窗口内全系统的 UDP RcvbufErrors；主矩阵的 10000 条全活跃那一行是"过载区"，别拿它当容量。
 # 每组重复 N 次取中位数；重复在最外层、实现在内层交错，让温度、后台噪声对各实现的影响大致相同。
@@ -32,7 +32,7 @@ impls_for() {
   case "$1" in
     tcp) echo raw muduo breeze breeze-fixed breeze-mainloop ;;
     uds) echo raw breeze breeze-fixed breeze-mainloop ;;
-    udp) echo raw-udp rudp rudp-mainloop rudp-batched ;;
+    udp) echo raw-udp kcp kcp-mainloop kcp-batched ;;
     tls|ws|wss) echo breeze ;;
   esac
 }
@@ -57,7 +57,7 @@ for rep in $(seq 1 "$REPS"); do
       [ "$transport" = uds ] && continue
       for size in 64 1024; do
         for impl in $(impls_for "$transport"); do
-          case "$impl" in breeze-fixed|breeze-mainloop|rudp-mainloop|rudp-batched) continue ;; esac
+          case "$impl" in breeze-fixed|breeze-mainloop|kcp-mainloop|kcp-batched) continue ;; esac
           "$BIN" --impl $impl --transport $transport --size $size --conns 10000 --active 64 \
                  --duration "$DURATION" --warmup 1 --client-threads 4 \
                  --server-cpu $SERVER_CPU --mainloop-cpu $MAINLOOP_CPU --client-cpus $CLIENT_CPUS 2>&1 | grep '^RESULT' >> "$RAW" \
@@ -107,7 +107,7 @@ def spread(key, field):
 SPECS = {
     "tcp": (["raw", "muduo", "breeze", "breeze-fixed", "breeze-mainloop"], "raw", "breeze"),
     "uds": (["raw", "breeze", "breeze-fixed", "breeze-mainloop"], "raw", "breeze"),
-    "udp": (["raw-udp", "rudp", "rudp-mainloop", "rudp-batched"], "raw-udp", "rudp"),
+    "udp": (["raw-udp", "kcp", "kcp-mainloop", "kcp-batched"], "raw-udp", "kcp"),
     "tls": (["breeze"], "breeze", "breeze"),
     "ws": (["breeze"], "breeze", "breeze"),
     "wss": (["breeze"], "breeze", "breeze"),
@@ -121,7 +121,7 @@ for group, rows in sorted(groups.items()):
             continue
         impls, base_impl, cpu_impl = SPECS[transport]
         print(f"\n### {transport.upper()}（吞吐 msg/s，中位数；括号内为相对 {base_impl}；延迟 µs 为 p50 / p99）\n")
-        extra = " 丢包/s(rudp) |" if transport == "udp" else ""
+        extra = " 丢包/s(kcp) |" if transport == "udp" else ""
         print("| 消息 | 连接 | " + " | ".join(impls) + f" | 服务端 CPU({cpu_impl}) |{extra}")
         print("|" + "---|" * (len(impls) + 3 + (1 if transport == "udp" else 0)))
         for size in (64, 1024):
@@ -139,7 +139,7 @@ for group, rows in sorted(groups.items()):
                 cpu = med((transport, size, conns, conns, cpu_impl), "srv_cpu_pct")
                 tail = ""
                 if transport == "udp":
-                    d = med((transport, size, conns, conns, "rudp"), "drops_per_s")
+                    d = med((transport, size, conns, conns, "kcp"), "drops_per_s")
                     tail = f" {'—' if d is None else f'{d:,.0f}'} |"
                 print(f"| {size}B | {conns} | " + " | ".join(cells) + f" | {'—' if cpu is None else f'{cpu:.0f}%'} |{tail}")
 
@@ -149,7 +149,7 @@ for group, rows in sorted(groups.items()):
         print("| 消息 | 传输 | 实现 | 64 连接全活跃 | 10000 连接 / 64 活跃 | 变化 | 服务端 CPU |")
         print("|---|---|---|---|---|---|---|")
         for size in (64, 1024):
-            for transport, impls in (("tcp", ["raw", "muduo", "breeze"]), ("udp", ["raw-udp", "rudp"])):
+            for transport, impls in (("tcp", ["raw", "muduo", "breeze"]), ("udp", ["raw-udp", "kcp"])):
                 for impl in impls:
                     a = (transport, size, 64, 64, impl)
                     b = (transport, size, 10000, 64, impl)
@@ -163,8 +163,8 @@ for group, rows in sorted(groups.items()):
                     print(f"| {size}B | {transport} | {impl} | {fa} | {fb} | {chg} | {cpu:.0f}% |")
 
     if "tcp" in present and "udp" in present:
-        print("\n### TCP 与 UDP 对照（rudp 相对 TCP 上的 muduo / breeze；吞吐 msg/s，中位数；延迟 µs 为 p50 / p99）\n")
-        print("| 消息 | 连接 | muduo(TCP) | breeze(TCP) | raw-udp | rudp | rudp / breeze | rudp / muduo | rudp-batched |")
+        print("\n### TCP 与 UDP 对照（kcp 相对 TCP 上的 muduo / breeze；吞吐 msg/s，中位数；延迟 µs 为 p50 / p99）\n")
+        print("| 消息 | 连接 | muduo(TCP) | breeze(TCP) | raw-udp | kcp | kcp / breeze | kcp / muduo | kcp-batched |")
         print("|" + "---|" * 9)
         for size in (64, 1024):
             for conns in (1, 64, 10000):
@@ -172,7 +172,7 @@ for group, rows in sorted(groups.items()):
                     k = (transport, size, conns, conns, impl)
                     m = med(k, "msgs_per_s")
                     return None if m is None else (m, med(k, "p50_us"), med(k, "p99_us"))
-                mu, br, ru, rw, rb = cell("tcp", "muduo"), cell("tcp", "breeze"), cell("udp", "rudp"), cell("udp", "raw-udp"), cell("udp", "rudp-batched")
+                mu, br, ru, rw, rb = cell("tcp", "muduo"), cell("tcp", "breeze"), cell("udp", "kcp"), cell("udp", "raw-udp"), cell("udp", "kcp-batched")
                 fmt = lambda c: "—" if c is None else f"{c[0]:,.0f}<br>{c[1]:.0f} / {c[2]:.0f}"
                 ratio = lambda a, b: "—" if a is None or b is None else f"{a[0] / b[0] * 100:.0f}%"
                 print(f"| {size}B | {conns} | {fmt(mu)} | {fmt(br)} | {fmt(rw)} | {fmt(ru)} | {ratio(ru, br)} | {ratio(ru, mu)} | {fmt(rb)} |")

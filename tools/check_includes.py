@@ -66,7 +66,7 @@ PUBLIC_HEADERS = {
     NET + "agent/envelope.h",
     NET + "agent/route_table.h",
     NET + "agent/shm/shm_protocol.h",
-    # tcp/、uds/、rudp/：端点、选项、服务端、客户端
+    # tcp/、uds/、kcp/：端点、选项、服务端、客户端
     NET + "tcp/tcp_client.h",
     NET + "tcp/tcp_endpoint.h",
     NET + "tcp/tcp_options.h",
@@ -74,12 +74,12 @@ PUBLIC_HEADERS = {
     NET + "uds/uds_client.h",
     NET + "uds/uds_endpoint.h",
     NET + "uds/uds_server.h",
-    NET + "rudp/rudp_client.h",
-    NET + "rudp/rudp_endpoint.h",
-    NET + "rudp/rudp_options.h",
-    NET + "rudp/rudp_protocol.h",
-    NET + "rudp/rudp_server.h",
-    NET + "rudp/rudp_ticket.h",
+    NET + "kcp/kcp_client.h",
+    NET + "kcp/kcp_endpoint.h",
+    NET + "kcp/kcp_options.h",
+    NET + "kcp/kcp_protocol.h",
+    NET + "kcp/kcp_server.h",
+    NET + "kcp/kcp_ticket.h",
 }
 
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([A-Za-z0-9_./]+\.h)"', re.M)

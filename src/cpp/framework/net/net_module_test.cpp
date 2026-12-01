@@ -29,7 +29,7 @@
 
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/testing/net_test_util.h"
-#include "base/net/testing/rudp_test_util.h"
+#include "base/net/testing/kcp_test_util.h"
 #if defined(BREEZE_TEST_TLS)
 #include "base/net/testing/tls_test_util.h"
 #endif
@@ -287,23 +287,23 @@ private:
     std::string target_;
 };
 
-// 依赖 net 的 rudp 服务端业务模块：Init 里 AddRUdpServer，Start 时发布实际绑定的端点。
-class RUdpServerModule final : public Module
+// 依赖 net 的 kcp 服务端业务模块：Init 里 AddKcpServer，Start 时发布实际绑定的端点。
+class KcpServerModule final : public Module
 {
 public:
-    RUdpServerModule(App& app, Biz& biz, std::optional<RUdpServerOptions> options = std::nullopt)
+    KcpServerModule(App& app, Biz& biz, std::optional<KcpServerOptions> options = std::nullopt)
         : Module(app)
         , biz_(biz)
         , options_(std::move(options))
     {
     }
-    std::string_view Name() const override { return "rudp-server"; }
+    std::string_view Name() const override { return "kcp-server"; }
     std::vector<std::string_view> DependsOn() const override { return {"net"}; }
     std::expected<void, Error> Init() override
     {
         auto* net = app().GetModule<NetModule>("net");
-        auto s = options_ ? net->AddRUdpServer(RUdpLoopback(), biz_, std::move(*options_))
-                          : net->AddRUdpServer(RUdpLoopback(), biz_);
+        auto s = options_ ? net->AddKcpServer(KcpLoopback(), biz_, std::move(*options_))
+                          : net->AddKcpServer(KcpLoopback(), biz_);
         if (!s)
             return std::unexpected(s.error());
         server_ = *s;
@@ -318,25 +318,25 @@ public:
 
     bool ready() const { return ready_.load(std::memory_order_acquire); }
     const Endpoint& bound() const { return bound_; }
-    RUdpServer* server() const { return server_; }
+    KcpServer* server() const { return server_; }
 
 private:
     Biz& biz_;
-    std::optional<RUdpServerOptions> options_;
-    RUdpServer* server_ = nullptr;
+    std::optional<KcpServerOptions> options_;
+    KcpServer* server_ = nullptr;
     Endpoint bound_ = *Endpoint::Udp("127.0.0.1", 1);
     std::atomic<bool> ready_{false};
 };
 
-// 依赖 net 的 rudp 客户端业务模块：Init 里 AddRUdpClient（不随模块启动，业务拿到票据后自己 Start）。
-class RUdpClientModule final : public Module
+// 依赖 net 的 kcp 客户端业务模块：Init 里 AddKcpClient（不随模块启动，业务拿到票据后自己 Start）。
+class KcpClientModule final : public Module
 {
 public:
-    RUdpClientModule(App& app,
+    KcpClientModule(App& app,
                      Biz& biz,
-                     RUdpEndpoint server,
-                     std::atomic<RUdpClient*>& out,
-                     std::optional<RUdpClientOptions> options = std::nullopt)
+                     KcpEndpoint server,
+                     std::atomic<KcpClient*>& out,
+                     std::optional<KcpClientOptions> options = std::nullopt)
         : Module(app)
         , biz_(biz)
         , server_(std::move(server))
@@ -344,12 +344,12 @@ public:
         , options_(std::move(options))
     {
     }
-    std::string_view Name() const override { return "rudp-client"; }
+    std::string_view Name() const override { return "kcp-client"; }
     std::vector<std::string_view> DependsOn() const override { return {"net"}; }
     std::expected<void, Error> Init() override
     {
         auto* net = app().GetModule<NetModule>("net");
-        auto c = options_ ? net->AddRUdpClient(server_, biz_, std::move(*options_)) : net->AddRUdpClient(server_, biz_);
+        auto c = options_ ? net->AddKcpClient(server_, biz_, std::move(*options_)) : net->AddKcpClient(server_, biz_);
         if (!c)
             return std::unexpected(c.error());
         out_.store(*c, std::memory_order_release);
@@ -359,9 +359,9 @@ public:
 
 private:
     Biz& biz_;
-    RUdpEndpoint server_;
-    std::atomic<RUdpClient*>& out_;
-    std::optional<RUdpClientOptions> options_;
+    KcpEndpoint server_;
+    std::atomic<KcpClient*>& out_;
+    std::optional<KcpClientOptions> options_;
 };
 
 NetModuleOptions SmallOptions(std::size_t wake_budget = 1024)
@@ -983,9 +983,9 @@ void TestAssemblyErrors()
     // Init 之前：阶段错误
     const auto early = net->AddServer("tcp://127.0.0.1:0", biz, factory);
     CHECK(!early && early.error().code == Errc::Phase);
-    const auto early_rs = net->AddRUdpServer(RUdpLoopback(), biz);
+    const auto early_rs = net->AddKcpServer(KcpLoopback(), biz);
     CHECK(!early_rs && early_rs.error().code == Errc::Phase);
-    const auto early_rc = net->AddRUdpClient(RUdpLoopback(1), biz);
+    const auto early_rc = net->AddKcpClient(KcpLoopback(1), biz);
     CHECK(!early_rc && early_rc.error().code == Errc::Phase);
     CHECK(app.Init());
     // 非法 endpoint：错误里带着原字符串
@@ -996,12 +996,12 @@ void TestAssemblyErrors()
         const auto c = net->AddClient(bad, biz, factory);
         CHECK(!c && Has(c.error().msg, std::string("'") + bad + "'"));
     }
-    // udp:// 的服务端是 rudp，装得上（factory 被忽略）；客户端要凭票据握手，不收字符串形式，错误里指向 AddRUdpClient
+    // udp:// 的服务端是 kcp，装得上（factory 被忽略）；客户端要凭票据握手，不收字符串形式，错误里指向 AddKcpClient
     {
         const auto s = net->AddServer("udp://127.0.0.1:0", biz, factory);
-        CHECK(s && dynamic_cast<RUdpServer*>(*s) != nullptr);
+        CHECK(s && dynamic_cast<KcpServer*>(*s) != nullptr);
         const auto c = net->AddClient("udp://127.0.0.1:9", biz, factory);
-        CHECK(!c && c.error().code == Errc::Module && Has(c.error().msg, "udp") && Has(c.error().msg, "AddRUdpClient"));
+        CHECK(!c && c.error().code == Errc::Module && Has(c.error().msg, "udp") && Has(c.error().msg, "AddKcpClient"));
     }
     // ws:// / wss:// 自带分帧：带了工厂是错误；不带工厂时只认它们
     {
@@ -1322,7 +1322,7 @@ void TestOptionsFromConfig()
     CHECK(o.wake_budget == 77 && o.shutdown_deadline == 1234ms);
 }
 
-void TestRUdpReusePortConfigParsing()
+void TestKcpReusePortConfigParsing()
 {
     CHECK(!NetModuleOptionsFrom(config::NetConfig{}).rudp_reuse_port);
     for (const bool enabled : {false, true})
@@ -1372,28 +1372,28 @@ void TestDependsOn()
     CHECK(from_config.Name() == "net");
 }
 
-// ---- rudp ----
+// ---- kcp ----
 
-std::optional<rudp::Packet> ParsePacket(const std::optional<Bytes>& dg)
+std::optional<kcp::Packet> ParsePacket(const std::optional<Bytes>& dg)
 {
     if (!dg)
         return std::nullopt;
-    return rudp::Parse(*dg);
+    return kcp::Parse(*dg);
 }
 
-// rudp 经模块：服务端随模块启动，客户端不随模块启动（业务拿到票据后才 Start）；
+// kcp 经模块：服务端随模块启动，客户端不随模块启动（业务拿到票据后才 Start）；
 // 双方的业务回调都在各自 App 的主循环线程。
-void TestRUdpThroughModule()
+void TestKcpThroughModule()
 {
     const LeakCheck leak;
     Biz server_biz;
     App server_app("net-server");
     server_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
-    Published<RUdpServerModule> sm;
+    Published<KcpServerModule> sm;
     server_app.RegisterModule(
         [&](App& a)
         {
-            auto m = std::make_unique<RUdpServerModule>(a, server_biz);
+            auto m = std::make_unique<KcpServerModule>(a, server_biz);
             sm = m.get();
             return m;
         });
@@ -1402,12 +1402,12 @@ void TestRUdpThroughModule()
 
     Biz client_biz;
     client_biz.echo = false;
-    std::atomic<RUdpClient*> client{nullptr};
+    std::atomic<KcpClient*> client{nullptr};
     App client_app("net-client");
     client_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
     client_app.RegisterModule(
         [&](App& a)
-        { return std::make_unique<RUdpClientModule>(a, client_biz, *RUdpEndpoint::From(sm->bound()), client); });
+        { return std::make_unique<KcpClientModule>(a, client_biz, *KcpEndpoint::From(sm->bound()), client); });
     Runner client_run(client_app);
     CHECK(WaitUntil([&] { return client.load() != nullptr; }));
 
@@ -1427,8 +1427,8 @@ void TestRUdpThroughModule()
     CHECK(server_biz.threads().size() == 1 && server_biz.threads()[0] == server_run.tid.load());
 }
 
-// 模块的默认选项传到 rudp 服务端：NetModuleOptions::connection 的 idle_timeout 让不出声的会话以 IdleTimeout 关闭。
-void TestRUdpModuleDefaultsReachServer()
+// 模块的默认选项传到 kcp 服务端：NetModuleOptions::connection 的 idle_timeout 让不出声的会话以 IdleTimeout 关闭。
+void TestKcpModuleDefaultsReachServer()
 {
     const LeakCheck leak;
     NetModuleOptions o = SmallOptions();
@@ -1436,11 +1436,11 @@ void TestRUdpModuleDefaultsReachServer()
     Biz biz;
     App app("net-server");
     app.RegisterModule([o](App& a) { return std::make_unique<NetModule>(a, o); });
-    Published<RUdpServerModule> sm;
+    Published<KcpServerModule> sm;
     app.RegisterModule(
         [&](App& a)
         {
-            auto m = std::make_unique<RUdpServerModule>(a, biz);
+            auto m = std::make_unique<KcpServerModule>(a, biz);
             sm = m.get();
             return m;
         });
@@ -1450,16 +1450,16 @@ void TestRUdpModuleDefaultsReachServer()
     RawUdp raw;
     const auto t = sm->server()->IssueTicket(30s);
     CHECK(t.has_value());
-    raw.SendTo(sm->bound(), rudp::EncodeHello(t->conv, t->token).view());
+    raw.SendTo(sm->bound(), kcp::EncodeHello(t->conv, t->token).view());
     const auto accept = ParsePacket(raw.Recv(2s));
-    CHECK(accept && accept->type == rudp::PacketType::Accept);
+    CHECK(accept && accept->type == kcp::PacketType::Accept);
     CHECK(WaitUntil([&] { return biz.connected() == 1; }));
     CHECK(WaitUntil([&] { return biz.closed() == 1; }, 8s)); // 不发心跳：被空闲检测关掉
     CHECK(biz.closed_list()[0].second == CloseReason::IdleTimeout);
 }
 
-// 模块默认值同时覆盖类型化与字符串入口；显式 RUdpServerOptions 可关闭 reuseport。
-void TestRUdpReusePortDefaultsReachServers()
+// 模块默认值同时覆盖类型化与字符串入口；显式 KcpServerOptions 可关闭 reuseport。
+void TestKcpReusePortDefaultsReachServers()
 {
     const LeakCheck leak;
     Biz biz;
@@ -1471,9 +1471,9 @@ void TestRUdpReusePortDefaultsReachServers()
     app.RegisterModule([&](App& a) { return std::make_unique<NetModule>(a, options); });
     CHECK(app.Build() && app.Init());
     auto* net = app.GetModule<NetModule>("net");
-    const auto typed = net->AddRUdpServer(RUdpLoopback(), biz);
+    const auto typed = net->AddKcpServer(KcpLoopback(), biz);
     const auto uri = net->AddServer("udp://127.0.0.1:0", biz, factory);
-    const auto explicit_opts = net->AddRUdpServer(RUdpLoopback(), biz, RUdpServerOptions{});
+    const auto explicit_opts = net->AddKcpServer(KcpLoopback(), biz, KcpServerOptions{});
     CHECK(typed && uri && explicit_opts);
     CHECK(app.Start());
     const auto count_sockets = [](std::uint16_t port, int reuse_port)
@@ -1522,29 +1522,29 @@ void TestUdpAddServerStringPassesFilter()
         });
     Runner run(app);
     CHECK(WaitUntil([&] { return bm != nullptr && bm->ready(); }));
-    auto* rs = dynamic_cast<RUdpServer*>(bm->server());
+    auto* rs = dynamic_cast<KcpServer*>(bm->server());
     CHECK(rs != nullptr);
     CHECK(bm->bound().kind() == Endpoint::Kind::Udp && bm->bound().port() != 0);
 
     RawUdp raw;
     const auto t = rs->IssueTicket(30s);
     CHECK(t.has_value());
-    raw.SendTo(bm->bound(), rudp::EncodeHello(t->conv, t->token).view());
+    raw.SendTo(bm->bound(), kcp::EncodeHello(t->conv, t->token).view());
     const auto reply = ParsePacket(raw.Recv(2s));
-    CHECK(reply && reply->type == rudp::PacketType::Reject &&
-          reply->reason == static_cast<std::uint8_t>(rudp::RejectReason::Filtered));
+    CHECK(reply && reply->type == kcp::PacketType::Reject &&
+          reply->reason == static_cast<std::uint8_t>(kcp::RejectReason::Filtered));
     CHECK(biz.connected() == 0);
 }
 
-// rudp 的装配：模块默认的 rudp 选项不合法时，不给选项的重载（用模块默认）报错，显式给合法选项的可以；
+// kcp 的装配：模块默认的 kcp 选项不合法时，不给选项的重载（用模块默认）报错，显式给合法选项的可以；
 // 字符串形式的 udp:// 走模块默认，同样报错。
-void TestRUdpAssembly()
+void TestKcpAssembly()
 {
     const LeakCheck leak;
     Biz biz;
     LengthPrefixCodecFactory factory;
     NetModuleOptions bad = SmallOptions();
-    bad.rudp.mtu = 100; // 低于下限
+    bad.kcp.mtu = 100; // 低于下限
     App app("net-test");
     Published<NetModule> net;
     app.RegisterModule(
@@ -1557,22 +1557,22 @@ void TestRUdpAssembly()
     CHECK(app.Build());
     CHECK(app.Init());
 
-    const auto s = net->AddRUdpServer(RUdpLoopback(), biz);
-    CHECK(!s && s.error().code == Errc::Module && Has(s.error().msg, "RUdpOptions"));
-    const auto c = net->AddRUdpClient(RUdpLoopback(1), biz);
-    CHECK(!c && c.error().code == Errc::Module && Has(c.error().msg, "RUdpOptions"));
+    const auto s = net->AddKcpServer(KcpLoopback(), biz);
+    CHECK(!s && s.error().code == Errc::Module && Has(s.error().msg, "KcpOptions"));
+    const auto c = net->AddKcpClient(KcpLoopback(1), biz);
+    CHECK(!c && c.error().code == Errc::Module && Has(c.error().msg, "KcpOptions"));
     const auto str = net->AddServer("udp://127.0.0.1:0", biz, factory);
-    CHECK(!str && str.error().code == Errc::Module && Has(str.error().msg, "RUdpOptions"));
+    CHECK(!str && str.error().code == Errc::Module && Has(str.error().msg, "KcpOptions"));
 
-    RUdpServerOptions inv;
-    inv.rudp.recv_window = 10; // 低于 128
-    CHECK(!net->AddRUdpServer(RUdpLoopback(), biz, std::move(inv)));
-    RUdpClientOptions invc;
-    invc.rudp.dead_link = 1;
-    CHECK(!net->AddRUdpClient(RUdpLoopback(1), biz, std::move(invc)));
+    KcpServerOptions inv;
+    inv.kcp.recv_window = 10; // 低于 128
+    CHECK(!net->AddKcpServer(KcpLoopback(), biz, std::move(inv)));
+    KcpClientOptions invc;
+    invc.kcp.dead_link = 1;
+    CHECK(!net->AddKcpClient(KcpLoopback(1), biz, std::move(invc)));
 
-    CHECK(net->AddRUdpServer(RUdpLoopback(), biz, RUdpServerOptions{}));
-    CHECK(net->AddRUdpClient(RUdpLoopback(1), biz, RUdpClientOptions{}));
+    CHECK(net->AddKcpServer(KcpLoopback(), biz, KcpServerOptions{}));
+    CHECK(net->AddKcpClient(KcpLoopback(1), biz, KcpClientOptions{}));
 }
 
 } // namespace
@@ -1605,13 +1605,13 @@ int main()
     TestWssReloadTls();
 #endif
     TestBadTlsConfigFailsInit();
-    TestRUdpThroughModule();
-    TestRUdpModuleDefaultsReachServer();
-    TestRUdpReusePortDefaultsReachServers();
+    TestKcpThroughModule();
+    TestKcpModuleDefaultsReachServer();
+    TestKcpReusePortDefaultsReachServers();
     TestUdpAddServerStringPassesFilter();
-    TestRUdpAssembly();
+    TestKcpAssembly();
     TestOptionsFromConfig();
-    TestRUdpReusePortConfigParsing();
+    TestKcpReusePortConfigParsing();
     TestModuleReadsNetSectionFromConfig();
     TestDependsOn();
     std::puts("net_module_test: ok");

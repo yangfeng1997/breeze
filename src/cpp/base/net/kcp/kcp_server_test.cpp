@@ -1,9 +1,9 @@
-// RUdpServer：用原始 UDP 对端（RawUdp / KcpPeer）直接和服务端讲协议，不经 RUdpClient，测服务端自己的行为：
+// KcpServer：用原始 UDP 对端（RawUdp / KcpPeer）直接和服务端讲协议，不经 KcpClient，测服务端自己的行为：
 // 握手与票据（一次性、过期、token 错、版本、过滤、表满、重传的 Hello）、按来源固定会话（陌生来源操纵不了会话）、
 // 畸形包、心跳、Close、空闲、Stop、析构、统计。
 // 无测试框架依赖：失败即 abort；每个用例都带超时，卡死也会 abort。
 
-#include "base/net/rudp/rudp_server.h"
+#include "base/net/kcp/kcp_server.h"
 
 #include <sys/resource.h>
 
@@ -19,7 +19,7 @@
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/testing/net_test_util.h"
-#include "base/net/testing/rudp_test_util.h"
+#include "base/net/testing/kcp_test_util.h"
 
 using namespace breeze;
 using namespace breeze::testing;
@@ -37,7 +37,7 @@ namespace
 
 struct Reply
 {
-    rudp::PacketType type;
+    kcp::PacketType type;
     std::uint8_t version;
     std::uint32_t conv;
     std::uint8_t reason;
@@ -48,32 +48,32 @@ std::optional<Reply> RecvReply(RawUdp& raw, std::chrono::milliseconds timeout = 
     const auto dg = raw.Recv(timeout);
     if (!dg)
         return std::nullopt;
-    const auto p = rudp::Parse(*dg);
+    const auto p = kcp::Parse(*dg);
     CHECK(p.has_value());
     return Reply{p->type, p->version, p->conv, p->reason};
 }
 
-void SendHello(RawUdp& raw, const Endpoint& to, const RUdpTicket& t)
+void SendHello(RawUdp& raw, const Endpoint& to, const KcpTicket& t)
 {
-    raw.SendTo(to, rudp::EncodeHello(t.conv, t.token).view());
+    raw.SendTo(to, kcp::EncodeHello(t.conv, t.token).view());
 }
 
-bool IsReject(const std::optional<Reply>& r, rudp::RejectReason why)
+bool IsReject(const std::optional<Reply>& r, kcp::RejectReason why)
 {
-    return r && r->type == rudp::PacketType::Reject && r->reason == static_cast<std::uint8_t>(why);
+    return r && r->type == kcp::PacketType::Reject && r->reason == static_cast<std::uint8_t>(why);
 }
 
 struct Fixture
 {
     EventLoopGroup group;
     EventRecorder rec;
-    std::unique_ptr<RUdpServer> server;
+    std::unique_ptr<KcpServer> server;
 
-    explicit Fixture(RUdpServerOptions o = {}, EventLoopGroupOptions go = EventLoopGroupOptions{2, 256})
+    explicit Fixture(KcpServerOptions o = {}, EventLoopGroupOptions go = EventLoopGroupOptions{2, 256})
         : group(go)
     {
         CHECK(group.Start() == 0);
-        server = std::make_unique<RUdpServer>(group.LoopAt(0), RUdpLoopback(), std::move(o), rec, &group);
+        server = std::make_unique<KcpServer>(group.LoopAt(0), KcpLoopback(), std::move(o), rec, &group);
         CHECK(server->Start() == 0);
     }
     ~Fixture()
@@ -83,7 +83,7 @@ struct Fixture
     }
 
     const Endpoint& ep() const { return server->endpoint(); }
-    RUdpTicket Ticket(std::chrono::milliseconds ttl = 30s)
+    KcpTicket Ticket(std::chrono::milliseconds ttl = 30s)
     {
         const auto t = server->IssueTicket(ttl);
         CHECK(t.has_value());
@@ -102,7 +102,7 @@ struct Fixture
 // SO_REUSEPORT 的分片数固定；用足够多的不同源端口确认所有 loop 都在同一个实际端口上服务。
 void TestReusePortDistributionAffinityAndPortZero()
 {
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.reuse_port = true;
     Fixture f(std::move(o), EventLoopGroupOptions{4, 256});
     f.rec.on_message = [](IConnection& c, std::string_view sv) { Echo(c, sv); };
@@ -119,8 +119,8 @@ void TestReusePortDistributionAffinityAndPortZero()
         Endpoint from = Loopback();
         const auto dg = raw.Recv(2s, &from);
         CHECK(dg && from == f.ep());
-        const auto accepted = rudp::Parse(*dg);
-        CHECK(accepted && accepted->type == rudp::PacketType::Accept && accepted->conv == ticket.conv);
+        const auto accepted = kcp::Parse(*dg);
+        CHECK(accepted && accepted->type == kcp::PacketType::Accept && accepted->conv == ticket.conv);
         const auto handle = f.rec.WaitConnected(static_cast<std::size_t>(i));
         loops.insert(handle.loop());
         CHECK(handle.loop() < 4);
@@ -129,10 +129,10 @@ void TestReusePortDistributionAffinityAndPortZero()
         {
             SendHello(raw, f.ep(), ticket);
             const auto reply = RecvReply(raw);
-            CHECK(reply && reply->type == rudp::PacketType::Accept && reply->conv == ticket.conv);
-            raw.SendTo(f.ep(), rudp::EncodePing(ticket.conv).view());
+            CHECK(reply && reply->type == kcp::PacketType::Accept && reply->conv == ticket.conv);
+            raw.SendTo(f.ep(), kcp::EncodePing(ticket.conv).view());
             const auto pong = RecvReply(raw);
-            CHECK(pong && pong->type == rudp::PacketType::Pong && pong->conv == ticket.conv);
+            CHECK(pong && pong->type == kcp::PacketType::Pong && pong->conv == ticket.conv);
         }
         KcpPeer peer(raw, f.ep(), ticket.conv);
         peer.Send("affinity");
@@ -147,7 +147,7 @@ void TestReusePortDistributionAffinityAndPortZero()
 // 默认仍只选一个 loop；即使 group 有多个线程，也不会自动开启端口复用。
 void TestDefaultUsesSingleLoop()
 {
-    Fixture f(RUdpServerOptions{}, EventLoopGroupOptions{4, 128});
+    Fixture f(KcpServerOptions{}, EventLoopGroupOptions{4, 128});
     std::set<std::uint32_t> loops;
     std::vector<std::unique_ptr<RawUdp>> peers;
     for (int i = 0; i < 32; ++i)
@@ -155,13 +155,13 @@ void TestDefaultUsesSingleLoop()
         peers.push_back(std::make_unique<RawUdp>());
         RawUdp& raw = *peers.back();
         SendHello(raw, f.ep(), f.Ticket());
-        CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
+        CHECK(RecvReply(raw)->type == kcp::PacketType::Accept);
         loops.insert(f.rec.WaitConnected(static_cast<std::size_t>(i)).loop());
     }
     CHECK(loops.size() == 1);
-    RUdpServerOptions reuse;
+    KcpServerOptions reuse;
     reuse.reuse_port = true;
-    RUdpServer other(f.group.LoopAt(0), f.server->local_endpoint(), std::move(reuse), f.rec, &f.group);
+    KcpServer other(f.group.LoopAt(0), f.server->local_endpoint(), std::move(reuse), f.rec, &f.group);
     CHECK(other.Start() == EADDRINUSE);
 }
 
@@ -171,7 +171,7 @@ void TestReusePortTicketConsumedAtomically()
     std::mutex mu;
     std::unordered_map<std::uint16_t, std::uint32_t> assigned;
     std::atomic<EventLoopGroup*> group{nullptr};
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.reuse_port = true;
     o.accept_filter = [&](const PeerInfo& info) noexcept
     {
@@ -190,13 +190,13 @@ void TestReusePortTicketConsumedAtomically()
     group = &f.group;
     std::vector<std::unique_ptr<RawUdp>> sources;
     std::set<std::uint32_t> loops;
-    RUdpTicket unknown;
+    KcpTicket unknown;
     unknown.conv = 0x12345678;
     for (int i = 0; i < 128 && loops.size() < 4; ++i)
     {
         auto raw = std::make_unique<RawUdp>();
         SendHello(*raw, f.ep(), unknown);
-        CHECK(IsReject(RecvReply(*raw), rudp::RejectReason::Ticket));
+        CHECK(IsReject(RecvReply(*raw), kcp::RejectReason::Ticket));
         const std::lock_guard lk(mu);
         if (loops.insert(assigned.at(raw->local().port())).second)
             sources.push_back(std::move(raw));
@@ -222,18 +222,18 @@ void TestReusePortTicketConsumedAtomically()
         {
             const auto reply = RecvReply(*source);
             CHECK(reply.has_value());
-            if (reply->type == rudp::PacketType::Accept)
+            if (reply->type == kcp::PacketType::Accept)
             {
                 CHECK(reply->conv == ticket.conv);
                 ++accepts;
                 winner = source.get();
             }
             else
-                CHECK(IsReject(reply, rudp::RejectReason::Ticket));
+                CHECK(IsReject(reply, kcp::RejectReason::Ticket));
         }
         CHECK(accepts == 1 && f.server->pending_tickets() == 0);
         CHECK(f.rec.WaitConnected(static_cast<std::size_t>(attempt)).valid());
-        winner->SendTo(f.ep(), rudp::EncodeClose(ticket.conv, 0).view());
+        winner->SendTo(f.ep(), kcp::EncodeClose(ticket.conv, 0).view());
         f.rec.WaitClosed(static_cast<std::size_t>(attempt));
         f.Barrier();
     }
@@ -243,18 +243,18 @@ void TestReusePortTicketConsumedAtomically()
 // Stop 后保持全部 socket，直到最后一个 shard 的最后一个会话退出；否则四元组会被重新分流。
 void TestReusePortStopDrainsAllShardsAndReleasesPort()
 {
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.reuse_port = true;
     Fixture f(std::move(o), EventLoopGroupOptions{4, 256});
     std::vector<std::unique_ptr<RawUdp>> sources;
-    std::vector<RUdpTicket> tickets;
+    std::vector<KcpTicket> tickets;
     std::set<std::uint32_t> loops;
     for (int i = 0; i < 96; ++i)
     {
         sources.push_back(std::make_unique<RawUdp>());
         tickets.push_back(f.Ticket());
         SendHello(*sources.back(), f.ep(), tickets.back());
-        CHECK(RecvReply(*sources.back())->type == rudp::PacketType::Accept);
+        CHECK(RecvReply(*sources.back())->type == kcp::PacketType::Accept);
         loops.insert(f.rec.WaitConnected(static_cast<std::size_t>(i)).loop());
     }
     CHECK(loops.size() == 4);
@@ -262,24 +262,24 @@ void TestReusePortStopDrainsAllShardsAndReleasesPort()
     f.server->Stop();
     f.Barrier();
     for (std::size_t i = 1; i < sources.size(); ++i)
-        sources[i]->SendTo(ep, rudp::EncodeClose(tickets[i].conv, 0).view());
+        sources[i]->SendTo(ep, kcp::EncodeClose(tickets[i].conv, 0).view());
     CHECK(WaitUntil([&] { return f.rec.closed_count() == sources.size() - 1; }));
     f.Barrier();
     for (int i = 0; i < 20; ++i)
     {
-        sources.front()->SendTo(ep, rudp::EncodePing(tickets.front().conv).view());
+        sources.front()->SendTo(ep, kcp::EncodePing(tickets.front().conv).view());
         const auto pong = RecvReply(*sources.front());
-        CHECK(pong && pong->type == rudp::PacketType::Pong);
+        CHECK(pong && pong->type == kcp::PacketType::Pong);
     }
     RawUdp late;
     SendHello(late, ep, f.Ticket());
-    CHECK(IsReject(RecvReply(late), rudp::RejectReason::Stopping));
+    CHECK(IsReject(RecvReply(late), kcp::RejectReason::Stopping));
     sockaddr_storage addr;
     const auto len = sock::ToSockaddr(ep, addr);
     UniqueFd fd;
     CHECK(sock::CreateSocket(ep, SOCK_DGRAM, fd) == 0);
     CHECK(::bind(fd.get(), reinterpret_cast<const sockaddr*>(&addr), len) == -1 && errno == EADDRINUSE);
-    sources.front()->SendTo(ep, rudp::EncodeClose(tickets.front().conv, 0).view());
+    sources.front()->SendTo(ep, kcp::EncodeClose(tickets.front().conv, 0).view());
     CHECK(WaitUntil([&] { return f.rec.closed_count() == sources.size(); }));
     f.Barrier();
     CHECK(WaitUntil([&] { return ::bind(fd.get(), reinterpret_cast<const sockaddr*>(&addr), len) == 0; }));
@@ -316,9 +316,9 @@ void TestReusePortPartialStartRollback()
     }
     CHECK(!fillers.empty());
     fillers.pop_back();
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.reuse_port = true;
-    RUdpServer server(group.LoopAt(0), *RUdpEndpoint::From(ep), std::move(o), rec, &group);
+    KcpServer server(group.LoopAt(0), *KcpEndpoint::From(ep), std::move(o), rec, &group);
     const int rc = server.Start();
     CHECK(::setrlimit(RLIMIT_NOFILE, &original) == 0);
     CHECK(rc == EMFILE);
@@ -336,10 +336,10 @@ void TestHandshakeAccept()
 {
     Fixture f;
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     SendHello(raw, f.ep(), t);
     const auto r = RecvReply(raw);
-    CHECK(r && r->type == rudp::PacketType::Accept && r->conv == t.conv && r->version == rudp::kVersion);
+    CHECK(r && r->type == kcp::PacketType::Accept && r->conv == t.conv && r->version == kcp::kVersion);
     f.rec.WaitConnected(0);
     CHECK(f.stats().accepted == 1 && f.stats().connections == 1);
     CHECK(f.server->pending_tickets() == 0); // 票据用掉了
@@ -350,11 +350,11 @@ void TestUnknownTicketRejected()
 {
     Fixture f;
     RawUdp raw;
-    RUdpTicket fake;
+    KcpTicket fake;
     fake.conv = 12345;
     fake.token.fill(std::byte{7});
     SendHello(raw, f.ep(), fake);
-    CHECK(IsReject(RecvReply(raw), rudp::RejectReason::Ticket));
+    CHECK(IsReject(RecvReply(raw), kcp::RejectReason::Ticket));
     CHECK(f.rec.connected_count() == 0);
     CHECK(f.stats().rejected_ticket == 1 && f.stats().accepted == 0 && f.stats().connections == 0);
 }
@@ -364,15 +364,15 @@ void TestWrongTokenRejectedThenRightOne()
 {
     Fixture f;
     RawUdp raw;
-    RUdpTicket t = f.Ticket();
-    RUdpTicket forged = t;
+    KcpTicket t = f.Ticket();
+    KcpTicket forged = t;
     forged.token[3] ^= std::byte{0x40};
     SendHello(raw, f.ep(), forged);
-    CHECK(IsReject(RecvReply(raw), rudp::RejectReason::Ticket));
+    CHECK(IsReject(RecvReply(raw), kcp::RejectReason::Ticket));
     CHECK(f.server->pending_tickets() == 1);
     SendHello(raw, f.ep(), t);
     const auto r = RecvReply(raw);
-    CHECK(r && r->type == rudp::PacketType::Accept && r->conv == t.conv);
+    CHECK(r && r->type == kcp::PacketType::Accept && r->conv == t.conv);
 }
 
 // 一次性：第二个来源出示同一张票据被拒。
@@ -380,11 +380,11 @@ void TestTicketSingleUse()
 {
     Fixture f;
     RawUdp a, b;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     SendHello(a, f.ep(), t);
-    CHECK(RecvReply(a)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(a)->type == kcp::PacketType::Accept);
     SendHello(b, f.ep(), t);
-    CHECK(IsReject(RecvReply(b), rudp::RejectReason::Ticket));
+    CHECK(IsReject(RecvReply(b), kcp::RejectReason::Ticket));
     CHECK(f.rec.connected_count() == 1);
 }
 
@@ -392,10 +392,10 @@ void TestTicketExpired()
 {
     Fixture f;
     RawUdp raw;
-    const RUdpTicket t = f.Ticket(50ms);
+    const KcpTicket t = f.Ticket(50ms);
     std::this_thread::sleep_for(120ms);
     SendHello(raw, f.ep(), t);
-    CHECK(IsReject(RecvReply(raw), rudp::RejectReason::Ticket));
+    CHECK(IsReject(RecvReply(raw), kcp::RejectReason::Ticket));
     CHECK(f.rec.connected_count() == 0);
 }
 
@@ -404,7 +404,7 @@ void TestAddTicket()
 {
     Fixture f;
     RawUdp raw;
-    RUdpTicket t;
+    KcpTicket t;
     t.conv = 0xABCD1234u;
     t.token.fill(std::byte{0x5C});
     CHECK(f.server->AddTicket(t, 10s));
@@ -412,12 +412,12 @@ void TestAddTicket()
     CHECK(f.server->pending_tickets() == 1);
     SendHello(raw, f.ep(), t);
     const auto r = RecvReply(raw);
-    CHECK(r && r->type == rudp::PacketType::Accept && r->conv == t.conv);
+    CHECK(r && r->type == kcp::PacketType::Accept && r->conv == t.conv);
 }
 
 void TestTicketLimits()
 {
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.max_pending_tickets = 2;
     Fixture f(std::move(o));
     CHECK(f.server->IssueTicket(10s).has_value());
@@ -432,12 +432,12 @@ void TestDuplicateHelloResendsAccept()
 {
     Fixture f;
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     for (int i = 0; i < 3; ++i)
     {
         SendHello(raw, f.ep(), t);
         const auto r = RecvReply(raw);
-        CHECK(r && r->type == rudp::PacketType::Accept && r->conv == t.conv);
+        CHECK(r && r->type == kcp::PacketType::Accept && r->conv == t.conv);
     }
     f.rec.WaitConnected(0);
     CHECK(f.rec.connected_count() == 1 && f.stats().accepted == 1 && f.stats().connections == 1);
@@ -448,10 +448,10 @@ void TestHelloWithOtherConvFromSameSourceIgnored()
 {
     Fixture f;
     RawUdp raw;
-    const RUdpTicket a = f.Ticket();
-    const RUdpTicket b = f.Ticket();
+    const KcpTicket a = f.Ticket();
+    const KcpTicket b = f.Ticket();
     SendHello(raw, f.ep(), a);
-    CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(raw)->type == kcp::PacketType::Accept);
     const auto dropped = f.stats().datagrams_dropped;
     SendHello(raw, f.ep(), b);
     CHECK(raw.ExpectSilence());
@@ -464,11 +464,11 @@ void TestVersionMismatch()
 {
     Fixture f;
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
-    auto hello = rudp::EncodeHello(t.conv, t.token);
-    hello.bytes[1] = std::byte{rudp::kVersion + 1};
+    const KcpTicket t = f.Ticket();
+    auto hello = kcp::EncodeHello(t.conv, t.token);
+    hello.bytes[1] = std::byte{kcp::kVersion + 1};
     raw.SendTo(f.ep(), hello.view());
-    CHECK(IsReject(RecvReply(raw), rudp::RejectReason::Version));
+    CHECK(IsReject(RecvReply(raw), kcp::RejectReason::Version));
     CHECK(f.server->pending_tickets() == 1); // 版本不对不消耗票据
     CHECK(f.rec.connected_count() == 0);
 }
@@ -480,7 +480,7 @@ void TestAcceptFilter()
     std::optional<Endpoint> seen;
     std::optional<PeerCredentials> creds;
     std::atomic<bool> allow{false};
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.accept_filter = [&](const PeerInfo& p) noexcept
     {
         const std::lock_guard lk(mu);
@@ -490,9 +490,9 @@ void TestAcceptFilter()
     };
     Fixture f(std::move(o));
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     SendHello(raw, f.ep(), t);
-    CHECK(IsReject(RecvReply(raw), rudp::RejectReason::Filtered));
+    CHECK(IsReject(RecvReply(raw), kcp::RejectReason::Filtered));
     {
         const std::lock_guard lk(mu);
         CHECK(seen.has_value() && *seen == raw.local() && seen->kind() == Endpoint::Kind::Udp);
@@ -502,24 +502,24 @@ void TestAcceptFilter()
     CHECK(f.server->pending_tickets() == 1);
     allow = true;
     SendHello(raw, f.ep(), t);
-    CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(raw)->type == kcp::PacketType::Accept);
 }
 
 // 连接表满：Reject(Busy)，不消耗票据；腾出位置后同一张票据还能用。
 void TestConnectionTableFull()
 {
-    Fixture f(RUdpServerOptions{}, EventLoopGroupOptions{1, 2});
+    Fixture f(KcpServerOptions{}, EventLoopGroupOptions{1, 2});
     RawUdp a, b, c;
-    const RUdpTicket ta = f.Ticket(), tb = f.Ticket(), tc = f.Ticket();
+    const KcpTicket ta = f.Ticket(), tb = f.Ticket(), tc = f.Ticket();
     SendHello(a, f.ep(), ta);
-    CHECK(RecvReply(a)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(a)->type == kcp::PacketType::Accept);
     SendHello(b, f.ep(), tb);
-    CHECK(RecvReply(b)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(b)->type == kcp::PacketType::Accept);
     SendHello(c, f.ep(), tc);
-    CHECK(IsReject(RecvReply(c), rudp::RejectReason::Busy));
+    CHECK(IsReject(RecvReply(c), kcp::RejectReason::Busy));
     CHECK(f.stats().rejected_full == 1 && f.server->pending_tickets() == 1);
 
-    a.SendTo(f.ep(), rudp::EncodeClose(ta.conv, 0).view()); // a 退出，腾出一个位置
+    a.SendTo(f.ep(), kcp::EncodeClose(ta.conv, 0).view()); // a 退出，腾出一个位置
     f.rec.WaitClosed(0);
     // 槽在 OnClosed 之后才回收：回收前来的 Hello 仍是 Busy，重试到成功
     bool accepted = false;
@@ -528,10 +528,10 @@ void TestConnectionTableFull()
         SendHello(c, f.ep(), tc);
         const auto r = RecvReply(c);
         CHECK(r.has_value());
-        accepted = r->type == rudp::PacketType::Accept;
+        accepted = r->type == kcp::PacketType::Accept;
         if (!accepted)
         {
-            CHECK(IsReject(r, rudp::RejectReason::Busy));
+            CHECK(IsReject(r, kcp::RejectReason::Busy));
             std::this_thread::sleep_for(20ms);
         }
     }
@@ -549,15 +549,15 @@ void TestMalformedDatagramsDropped()
     raw.SendTo(f.ep(), ToBytes("hello world, not our protocol at all"));                  // 垃圾
     raw.SendTo(f.ep(), Bytes{std::byte{0xA1}, std::byte{1}});                             // Hello 太短
     raw.SendTo(f.ep(), Bytes{std::byte{0xA9}, std::byte{1}, std::byte{2}, std::byte{3}}); // 类型不认识
-    Bytes bad_len = {rudp::DataHeader()};
+    Bytes bad_len = {kcp::DataHeader()};
     bad_len.resize(10); // Data 不够一个 KCP 头
     raw.SendTo(f.ep(), bad_len);
     CHECK(raw.ExpectSilence());
     CHECK(WaitUntil([&] { return f.stats().datagrams_dropped == base + 5; }));
     // 服务端没被搞坏：正常握手
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     SendHello(raw, f.ep(), t);
-    CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(raw)->type == kcp::PacketType::Accept);
 }
 
 // 没有会话的来源发 Data / Ping：回 Close(conv)，让重启前的客户端立刻知道会话没了；其它类型不理。
@@ -565,24 +565,24 @@ void TestUnknownSourceGetsClose()
 {
     Fixture f;
     RawUdp raw;
-    raw.SendTo(f.ep(), rudp::EncodePing(0x55u).view());
+    raw.SendTo(f.ep(), kcp::EncodePing(0x55u).view());
     auto r = RecvReply(raw);
-    CHECK(r && r->type == rudp::PacketType::Close && r->conv == 0x55u);
+    CHECK(r && r->type == kcp::PacketType::Close && r->conv == 0x55u);
 
-    Bytes data(rudp::kDataPrefix + rudp::kKcpHeader, std::byte{0});
-    data[0] = rudp::DataHeader();
+    Bytes data(kcp::kDataPrefix + kcp::kKcpHeader, std::byte{0});
+    data[0] = kcp::DataHeader();
     data[1] = std::byte{0x04};
     data[2] = std::byte{0x03};
     data[3] = std::byte{0x02};
     data[4] = std::byte{0x01};
     raw.SendTo(f.ep(), data);
     r = RecvReply(raw);
-    CHECK(r && r->type == rudp::PacketType::Close && r->conv == 0x01020304u);
+    CHECK(r && r->type == kcp::PacketType::Close && r->conv == 0x01020304u);
 
-    raw.SendTo(f.ep(), rudp::EncodePong(1).view());
-    raw.SendTo(f.ep(), rudp::EncodeClose(1, 0).view());
-    raw.SendTo(f.ep(), rudp::EncodeAccept(1).view());
-    raw.SendTo(f.ep(), rudp::EncodeReject(rudp::RejectReason::Busy).view());
+    raw.SendTo(f.ep(), kcp::EncodePong(1).view());
+    raw.SendTo(f.ep(), kcp::EncodeClose(1, 0).view());
+    raw.SendTo(f.ep(), kcp::EncodeAccept(1).view());
+    raw.SendTo(f.ep(), kcp::EncodeReject(kcp::RejectReason::Busy).view());
     CHECK(raw.ExpectSilence());
     CHECK(f.stats().datagrams_dropped == 6);
 }
@@ -592,7 +592,7 @@ void TestAddressPinning()
 {
     Fixture f;
     RawUdp owner_sock, intruder_sock;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     KcpPeer real(owner_sock, f.ep(), t.conv);
     CHECK(real.Handshake(t));
     f.rec.WaitConnected(0);
@@ -601,9 +601,9 @@ void TestAddressPinning()
     intruder.Send("injected");
     intruder.Run(150ms);
     CHECK(f.rec.message_count() == 0);                           // 消息没进去
-    CHECK(intruder.CountControls(rudp::PacketType::Close) >= 1); // 它只会得到 Close
-    intruder_sock.SendTo(f.ep(), rudp::EncodeClose(t.conv, 0).view());
-    intruder_sock.SendTo(f.ep(), rudp::EncodePing(t.conv).view());
+    CHECK(intruder.CountControls(kcp::PacketType::Close) >= 1); // 它只会得到 Close
+    intruder_sock.SendTo(f.ep(), kcp::EncodeClose(t.conv, 0).view());
+    intruder_sock.SendTo(f.ep(), kcp::EncodePing(t.conv).view());
     std::this_thread::sleep_for(100ms);
     CHECK(f.rec.closed_count() == 0); // 关不掉
 
@@ -618,15 +618,15 @@ void TestPingPong()
 {
     Fixture f;
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     SendHello(raw, f.ep(), t);
-    CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
-    raw.SendTo(f.ep(), rudp::EncodePing(t.conv).view());
+    CHECK(RecvReply(raw)->type == kcp::PacketType::Accept);
+    raw.SendTo(f.ep(), kcp::EncodePing(t.conv).view());
     const auto r = RecvReply(raw);
-    CHECK(r && r->type == rudp::PacketType::Pong && r->conv == t.conv);
+    CHECK(r && r->type == kcp::PacketType::Pong && r->conv == t.conv);
     // conv 不对的 Ping（来源对）：不回，计入丢弃
     const auto dropped = f.stats().datagrams_dropped;
-    raw.SendTo(f.ep(), rudp::EncodePing(t.conv + 1).view());
+    raw.SendTo(f.ep(), kcp::EncodePing(t.conv + 1).view());
     CHECK(raw.ExpectSilence());
     CHECK(f.stats().datagrams_dropped == dropped + 1);
 }
@@ -636,14 +636,14 @@ void TestPeerClose()
 {
     Fixture f;
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     SendHello(raw, f.ep(), t);
-    CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(raw)->type == kcp::PacketType::Accept);
     f.rec.WaitConnected(0);
-    raw.SendTo(f.ep(), rudp::EncodeClose(t.conv + 1, 0).view());
+    raw.SendTo(f.ep(), kcp::EncodeClose(t.conv + 1, 0).view());
     std::this_thread::sleep_for(100ms);
     CHECK(f.rec.closed_count() == 0);
-    raw.SendTo(f.ep(), rudp::EncodeClose(t.conv, 0).view());
+    raw.SendTo(f.ep(), kcp::EncodeClose(t.conv, 0).view());
     const auto c = f.rec.WaitClosed(0);
     CHECK(c.reason == CloseReason::PeerClosed);
     CHECK(raw.ExpectSilence()); // 对端发的 Close 不回
@@ -656,45 +656,45 @@ void TestLocalCloseSendsCloseBurst()
 {
     Fixture f;
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     SendHello(raw, f.ep(), t);
-    CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(raw)->type == kcp::PacketType::Accept);
     const ConnectionHandle h = f.rec.WaitConnected(0);
     h.Close();
     int closes = 0;
     while (const auto r = RecvReply(raw, 500ms))
     {
-        CHECK(r->type == rudp::PacketType::Close && r->conv == t.conv);
+        CHECK(r->type == kcp::PacketType::Close && r->conv == t.conv);
         CHECK(r->reason == static_cast<std::uint8_t>(CloseReason::LocalClose));
         ++closes;
     }
     CHECK(closes == 3);
     CHECK(f.rec.WaitClosed(0).reason == CloseReason::LocalClose);
     // 会话已回收：这个来源再发 Ping 当陌生来源处理
-    raw.SendTo(f.ep(), rudp::EncodePing(t.conv).view());
+    raw.SendTo(f.ep(), kcp::EncodePing(t.conv).view());
     const auto r = RecvReply(raw);
-    CHECK(r && r->type == rudp::PacketType::Close);
+    CHECK(r && r->type == kcp::PacketType::Close);
 }
 
 // 空闲：开了 idle_timeout，来源一直不吭声就以 IdleTimeout 关闭；定期发心跳的不会被关。
 void TestIdleTimeout()
 {
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.connection.idle_timeout = 600ms;
     Fixture f(std::move(o));
     RawUdp quiet, chatty;
-    const RUdpTicket tq = f.Ticket(), tc = f.Ticket();
+    const KcpTicket tq = f.Ticket(), tc = f.Ticket();
     SendHello(quiet, f.ep(), tq);
-    CHECK(RecvReply(quiet)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(quiet)->type == kcp::PacketType::Accept);
     SendHello(chatty, f.ep(), tc);
-    CHECK(RecvReply(chatty)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(chatty)->type == kcp::PacketType::Accept);
     const ConnectionHandle hq = f.rec.WaitConnected(0);
     f.rec.WaitConnected(1);
 
     const auto until = std::chrono::steady_clock::now() + 2500ms;
     while (std::chrono::steady_clock::now() < until)
     {
-        chatty.SendTo(f.ep(), rudp::EncodePing(tc.conv).view());
+        chatty.SendTo(f.ep(), kcp::EncodePing(tc.conv).view());
         std::this_thread::sleep_for(100ms);
         chatty.Drain();
     }
@@ -712,23 +712,23 @@ void TestStopRejectsNewButKeepsExisting()
 {
     Fixture f;
     RawUdp live, late;
-    const RUdpTicket t1 = f.Ticket(), t2 = f.Ticket();
+    const KcpTicket t1 = f.Ticket(), t2 = f.Ticket();
     SendHello(live, f.ep(), t1);
-    CHECK(RecvReply(live)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(live)->type == kcp::PacketType::Accept);
     f.rec.WaitConnected(0);
 
     const Endpoint ep = f.ep();
     f.server->Stop();
     f.Barrier();
     SendHello(late, ep, t2);
-    CHECK(IsReject(RecvReply(late), rudp::RejectReason::Stopping));
+    CHECK(IsReject(RecvReply(late), kcp::RejectReason::Stopping));
     CHECK(f.server->pending_tickets() == 1);
 
-    live.SendTo(ep, rudp::EncodePing(t1.conv).view()); // 已有会话照常
-    CHECK(RecvReply(live)->type == rudp::PacketType::Pong);
+    live.SendTo(ep, kcp::EncodePing(t1.conv).view()); // 已有会话照常
+    CHECK(RecvReply(live)->type == kcp::PacketType::Pong);
 
     // 端口还被占着（有会话）；会话结束后释放
-    live.SendTo(ep, rudp::EncodeClose(t1.conv, 0).view());
+    live.SendTo(ep, kcp::EncodeClose(t1.conv, 0).view());
     f.rec.WaitClosed(0);
     f.Barrier();
     // 能重新绑定同一端口 = 端口已释放
@@ -742,7 +742,7 @@ void TestStopRejectsNewButKeepsExisting()
 // Stop 时没有会话：端口立刻释放。对没 Start 过的对象是空操作。
 void CheckStopWithoutSessionsReleasesPort(bool reuse_port)
 {
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.reuse_port = reuse_port;
     Fixture f(std::move(o));
     const Endpoint ep = f.ep();
@@ -757,7 +757,7 @@ void CheckStopWithoutSessionsReleasesPort(bool reuse_port)
     EventLoopGroup g2;
     CHECK(g2.Start() == 0);
     EventRecorder rec2;
-    RUdpServer never_started(g2.LoopAt(0), RUdpLoopback(), RUdpServerOptions{}, rec2, &g2);
+    KcpServer never_started(g2.LoopAt(0), KcpLoopback(), KcpServerOptions{}, rec2, &g2);
     never_started.Stop(); // 空操作
     g2.Shutdown(1s);
 }
@@ -774,30 +774,30 @@ void TestStartErrors()
     CHECK(group.Start() == 0);
     EventRecorder rec;
     {
-        RUdpServerOptions bad;
-        bad.rudp.mtu = 100; // 低于下限
-        RUdpServer s(group.LoopAt(0), RUdpLoopback(), std::move(bad), rec, &group);
+        KcpServerOptions bad;
+        bad.kcp.mtu = 100; // 低于下限
+        KcpServer s(group.LoopAt(0), KcpLoopback(), std::move(bad), rec, &group);
         CHECK(s.Start() == EINVAL);
     }
     {
-        RUdpServerOptions bad;
-        bad.rudp.max_message_size = rudp::MaxMessageForMtu(1400) + 1;
-        RUdpServer s(group.LoopAt(0), RUdpLoopback(), std::move(bad), rec, &group);
+        KcpServerOptions bad;
+        bad.kcp.max_message_size = kcp::MaxMessageForMtu(1400) + 1;
+        KcpServer s(group.LoopAt(0), KcpLoopback(), std::move(bad), rec, &group);
         CHECK(s.Start() == EINVAL);
     }
-    RUdpServer first(group.LoopAt(0), RUdpLoopback(), RUdpServerOptions{}, rec, &group);
+    KcpServer first(group.LoopAt(0), KcpLoopback(), KcpServerOptions{}, rec, &group);
     CHECK(first.Start() == 0);
     {
-        RUdpServer second(group.LoopAt(0), *RUdpEndpoint::From(first.endpoint()), RUdpServerOptions{}, rec, &group);
+        KcpServer second(group.LoopAt(0), *KcpEndpoint::From(first.endpoint()), KcpServerOptions{}, rec, &group);
         CHECK(second.Start() == EADDRINUSE);
     }
     // 失败的启动不影响第一个
     RawUdp raw;
     const auto t = first.IssueTicket(10s);
-    raw.SendTo(first.endpoint(), rudp::EncodeHello(t->conv, t->token).view());
-    CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
+    raw.SendTo(first.endpoint(), kcp::EncodeHello(t->conv, t->token).view());
+    CHECK(RecvReply(raw)->type == kcp::PacketType::Accept);
     group.Shutdown(2s);
-    RUdpServer after(group.LoopAt(0), RUdpLoopback(), RUdpServerOptions{}, rec, &group);
+    KcpServer after(group.LoopAt(0), KcpLoopback(), KcpServerOptions{}, rec, &group);
     CHECK(after.Start() == ESHUTDOWN);
 }
 
@@ -806,7 +806,7 @@ void TestEndpointBeforeAndAfterStart()
     EventLoopGroup group(EventLoopGroupOptions{1, 64});
     CHECK(group.Start() == 0);
     EventRecorder rec;
-    RUdpServer s(group.LoopAt(0), RUdpLoopback(0), RUdpServerOptions{}, rec, &group);
+    KcpServer s(group.LoopAt(0), KcpLoopback(0), KcpServerOptions{}, rec, &group);
     CHECK(s.endpoint().port() == 0 && s.local_endpoint().port() == 0);
     CHECK(s.Start() == 0);
     CHECK(s.endpoint().port() != 0 && s.endpoint().kind() == Endpoint::Kind::Udp);
@@ -824,16 +824,16 @@ void CheckDestructorWithLiveSessions(bool reuse_port)
     std::vector<std::unique_ptr<RawUdp>> raws;
     auto dtor_start = std::chrono::steady_clock::now();
     {
-        RUdpServerOptions o;
+        KcpServerOptions o;
         o.reuse_port = reuse_port;
-        RUdpServer server(group.LoopAt(0), RUdpLoopback(), std::move(o), rec, &group);
+        KcpServer server(group.LoopAt(0), KcpLoopback(), std::move(o), rec, &group);
         CHECK(server.Start() == 0);
         for (int i = 0; i < 5; ++i)
         {
             raws.push_back(std::make_unique<RawUdp>());
             const auto t = server.IssueTicket(10s);
-            raws.back()->SendTo(server.endpoint(), rudp::EncodeHello(t->conv, t->token).view());
-            CHECK(RecvReply(*raws.back())->type == rudp::PacketType::Accept);
+            raws.back()->SendTo(server.endpoint(), kcp::EncodeHello(t->conv, t->token).view());
+            CHECK(RecvReply(*raws.back())->type == kcp::PacketType::Accept);
         }
         // 服务端先发 Accept、再回调 OnConnected：客户端收到 Accept 时最后一个会话的记录可能还没写，要等。
         CHECK(WaitUntil([&] { return rec.connected_count() == 5; }));
@@ -849,7 +849,7 @@ void CheckDestructorWithLiveSessions(bool reuse_port)
     {
         bool got_close = false;
         while (const auto m = RecvReply(*r, 300ms))
-            got_close = got_close || m->type == rudp::PacketType::Close;
+            got_close = got_close || m->type == kcp::PacketType::Close;
         CHECK(got_close);
     }
     group.Shutdown(1s);
@@ -868,9 +868,9 @@ void CheckGroupShutdownClosesSessions(bool reuse_port)
     EventLoopGroup group(EventLoopGroupOptions{2, 64});
     CHECK(group.Start() == 0);
     EventRecorder rec;
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.reuse_port = reuse_port;
-    RUdpServer server(group.LoopAt(0), RUdpLoopback(), std::move(o), rec, &group);
+    KcpServer server(group.LoopAt(0), KcpLoopback(), std::move(o), rec, &group);
     CHECK(server.Start() == 0);
     std::vector<std::unique_ptr<RawUdp>> sources;
     std::set<std::uint32_t> loops;
@@ -879,7 +879,7 @@ void CheckGroupShutdownClosesSessions(bool reuse_port)
         sources.push_back(std::make_unique<RawUdp>());
         const auto t = server.IssueTicket(10s);
         SendHello(*sources.back(), server.endpoint(), *t);
-        CHECK(RecvReply(*sources.back())->type == rudp::PacketType::Accept);
+        CHECK(RecvReply(*sources.back())->type == kcp::PacketType::Accept);
         loops.insert(rec.WaitConnected(static_cast<std::size_t>(i)).loop());
     }
     CHECK(loops.size() == (reuse_port ? 2 : 1));
@@ -905,10 +905,10 @@ void TestGroupShutdownClosesSessions()
 // 许多会话并发握手、各自心跳：按来源分得开，计数对得上。
 void TestManySessions()
 {
-    Fixture f(RUdpServerOptions{}, EventLoopGroupOptions{2, 512});
+    Fixture f(KcpServerOptions{}, EventLoopGroupOptions{2, 512});
     constexpr int kN = 100;
     std::vector<std::unique_ptr<RawUdp>> raws;
-    std::vector<RUdpTicket> tickets;
+    std::vector<KcpTicket> tickets;
     for (int i = 0; i < kN; ++i)
     {
         raws.push_back(std::make_unique<RawUdp>());
@@ -918,17 +918,17 @@ void TestManySessions()
     for (int i = 0; i < kN; ++i)
     {
         const auto r = RecvReply(*raws[static_cast<std::size_t>(i)]);
-        CHECK(r && r->type == rudp::PacketType::Accept && r->conv == tickets[static_cast<std::size_t>(i)].conv);
+        CHECK(r && r->type == kcp::PacketType::Accept && r->conv == tickets[static_cast<std::size_t>(i)].conv);
     }
     CHECK(WaitUntil([&] { return f.rec.connected_count() == kN; }));
     CHECK(f.stats().accepted == kN && f.stats().connections == kN);
     for (int i = 0; i < kN; ++i)
         raws[static_cast<std::size_t>(i)]->SendTo(f.ep(),
-                                                  rudp::EncodePing(tickets[static_cast<std::size_t>(i)].conv).view());
+                                                  kcp::EncodePing(tickets[static_cast<std::size_t>(i)].conv).view());
     for (int i = 0; i < kN; ++i)
     {
         const auto r = RecvReply(*raws[static_cast<std::size_t>(i)]);
-        CHECK(r && r->type == rudp::PacketType::Pong && r->conv == tickets[static_cast<std::size_t>(i)].conv);
+        CHECK(r && r->type == kcp::PacketType::Pong && r->conv == tickets[static_cast<std::size_t>(i)].conv);
     }
 }
 
@@ -945,13 +945,13 @@ void TestInFlightSessionsAreOnlyUpdatedWhenDue()
     {
         raws.push_back(std::make_unique<RawUdp>());
         SendHello(*raws.back(), f.ep(), f.Ticket());
-        CHECK(RecvReply(*raws.back())->type == rudp::PacketType::Accept);
+        CHECK(RecvReply(*raws.back())->type == kcp::PacketType::Accept);
     }
     CHECK(WaitUntil([&] { return f.rec.connected_count() == kN; }));
     std::this_thread::sleep_for(100ms); // 第一次 flush 已经发出去
-    const std::uint64_t before = f.stats().rudp_updates;
+    const std::uint64_t before = f.stats().kcp_updates;
     std::this_thread::sleep_for(600ms);
-    const std::uint64_t updates = f.stats().rudp_updates - before;
+    const std::uint64_t updates = f.stats().kcp_updates - before;
     CHECK(updates >= kN);         // 每个会话至少有一次重传到点（计数没有漏记）
     CHECK(updates < kN * 60 / 4); // 每拍都调是 2400 次；到点才调只有零头
     for (auto& raw : raws)        // 每个对端收到：第一次发出 + 至少一次重传
@@ -959,8 +959,8 @@ void TestInFlightSessionsAreOnlyUpdatedWhenDue()
         std::size_t datas = 0;
         while (const auto dg = raw->Recv(0ms))
         {
-            const auto pk = rudp::Parse(*dg);
-            datas += pk && pk->type == rudp::PacketType::Data ? 1 : 0;
+            const auto pk = kcp::Parse(*dg);
+            datas += pk && pk->type == kcp::PacketType::Data ? 1 : 0;
         }
         CHECK(datas >= 2);
     }
@@ -974,13 +974,13 @@ void TestSendWhileInFlightIsFlushedPromptly()
     Fixture f;
     f.rec.on_connected = [](IConnection& c) { CHECK(c.Send(std::as_bytes(std::span("first", 5))) == SendResult::Ok); };
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     SendHello(raw, f.ep(), t);
-    CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(raw)->type == kcp::PacketType::Accept);
     const ConnectionHandle h = f.rec.WaitConnected(0);
     // 第一条发出（对端是裸 socket，不确认）：收下并确认它是 Data
     const auto first = raw.Recv(1s);
-    CHECK(first.has_value() && rudp::Parse(*first)->type == rudp::PacketType::Data);
+    CHECK(first.has_value() && kcp::Parse(*first)->type == kcp::PacketType::Data);
     std::this_thread::sleep_for(60ms); // 会话睡到第一条的重传时刻（约 200ms）
     const auto sent_at = std::chrono::steady_clock::now();
     CHECK(h.Send(Buf("second")) == SendResult::Ok);
@@ -990,10 +990,10 @@ void TestSendWhileInFlightIsFlushedPromptly()
         const auto dg = raw.Recv(20ms);
         if (!dg)
             continue;
-        const auto pk = rudp::Parse(*dg);
+        const auto pk = kcp::Parse(*dg);
         // 数据报里的段带着 "second"（KCP 头 24 字节之后就是消息内容）
-        if (pk && pk->type == rudp::PacketType::Data && pk->body.size() >= rudp::kKcpHeader + 6)
-            seen = Str(pk->body.subspan(rudp::kKcpHeader)).find("second") != std::string::npos;
+        if (pk && pk->type == kcp::PacketType::Data && pk->body.size() >= kcp::kKcpHeader + 6)
+            seen = Str(pk->body.subspan(kcp::kKcpHeader)).find("second") != std::string::npos;
     }
     CHECK(seen);
 }
@@ -1003,13 +1003,13 @@ void TestSendWhileInFlightIsFlushedPromptly()
 // 下一个要等 200ms 之后的真正重传。
 void TestSendAfterIdleIsNotRetransmittedPrematurely()
 {
-    RUdpServerOptions o;
-    o.rudp.flush_on_send = true;
+    KcpServerOptions o;
+    o.kcp.flush_on_send = true;
     Fixture f(std::move(o));
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     SendHello(raw, f.ep(), t);
-    CHECK(RecvReply(raw)->type == rudp::PacketType::Accept);
+    CHECK(RecvReply(raw)->type == kcp::PacketType::Accept);
     const ConnectionHandle h = f.rec.WaitConnected(0);
     std::this_thread::sleep_for(700ms); // 会话静止，不会有人去 Update 它
     raw.Drain();
@@ -1021,8 +1021,8 @@ void TestSendAfterIdleIsNotRetransmittedPrematurely()
         const auto dg = raw.Recv(20ms);
         if (!dg)
             continue;
-        const auto pk = rudp::Parse(*dg);
-        datas += pk && pk->type == rudp::PacketType::Data ? 1 : 0;
+        const auto pk = kcp::Parse(*dg);
+        datas += pk && pk->type == kcp::PacketType::Data ? 1 : 0;
     }
     CHECK(datas == 1);
 }
@@ -1032,7 +1032,7 @@ void TestWrongConvDataFromPinnedSourceDropped()
 {
     Fixture f;
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     KcpPeer real(raw, f.ep(), t.conv);
     CHECK(real.Handshake(t));
     f.rec.WaitConnected(0);
@@ -1049,11 +1049,11 @@ void TestWrongConvDataFromPinnedSourceDropped()
 // 只发数据、不发心跳也算活跃：每 100ms 一条消息，idle_timeout 600ms 下撑过 2 秒不被关。
 void TestDataKeepsSessionAlive()
 {
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.connection.idle_timeout = 600ms;
     Fixture f(std::move(o));
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     KcpPeer peer(raw, f.ep(), t.conv);
     CHECK(peer.Handshake(t));
     f.rec.WaitConnected(0);
@@ -1072,17 +1072,17 @@ void TestDataKeepsSessionAlive()
 // 客户端收到的第一个数据报必须是 Accept，否则数据会撞上"还在握手"被丢，白等一个重传。
 void TestAcceptPrecedesDataSentFromOnConnected()
 {
-    RUdpServerOptions o;
-    o.rudp.flush_on_send = true;
+    KcpServerOptions o;
+    o.kcp.flush_on_send = true;
     Fixture f(std::move(o));
     f.rec.on_connected = [](IConnection& c) { CHECK(c.Send(std::as_bytes(std::span("hello", 5))) == SendResult::Ok); };
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     SendHello(raw, f.ep(), t);
     const auto first = RecvReply(raw);
-    CHECK(first && first->type == rudp::PacketType::Accept);
+    CHECK(first && first->type == kcp::PacketType::Accept);
     const auto second = RecvReply(raw);
-    CHECK(second && second->type == rudp::PacketType::Data);
+    CHECK(second && second->type == kcp::PacketType::Data);
 }
 
 // 摘表是 swap-remove：中间的会话关掉之后，被挪动的会话仍然按自己的来源找得到、收得到自己的心跳回应。
@@ -1091,37 +1091,37 @@ void TestSessionsSurviveSwapRemove()
     Fixture f;
     constexpr int kN = 6;
     std::vector<std::unique_ptr<RawUdp>> raws;
-    std::vector<RUdpTicket> tickets;
+    std::vector<KcpTicket> tickets;
     for (int i = 0; i < kN; ++i)
     {
         raws.push_back(std::make_unique<RawUdp>());
         tickets.push_back(f.Ticket());
         SendHello(*raws.back(), f.ep(), tickets.back());
-        CHECK(RecvReply(*raws.back())->type == rudp::PacketType::Accept);
+        CHECK(RecvReply(*raws.back())->type == kcp::PacketType::Accept);
     }
     // 关掉第 0、2、3 个（头部与中间），剩下的被换位
     for (const int i : {0, 2, 3})
         raws[static_cast<std::size_t>(i)]->SendTo(
-            f.ep(), rudp::EncodeClose(tickets[static_cast<std::size_t>(i)].conv, 0).view());
+            f.ep(), kcp::EncodeClose(tickets[static_cast<std::size_t>(i)].conv, 0).view());
     CHECK(WaitUntil([&] { return f.rec.closed_count() == 3; }));
     for (const int i : {1, 4, 5})
     {
         auto& raw = *raws[static_cast<std::size_t>(i)];
         const auto conv = tickets[static_cast<std::size_t>(i)].conv;
         raw.Drain();
-        raw.SendTo(f.ep(), rudp::EncodePing(conv).view());
+        raw.SendTo(f.ep(), kcp::EncodePing(conv).view());
         const auto r = RecvReply(raw);
-        CHECK(r && r->type == rudp::PacketType::Pong && r->conv == conv);
+        CHECK(r && r->type == kcp::PacketType::Pong && r->conv == conv);
     }
     // 再关一个被换过位的，其余照样正常
-    raws[5]->SendTo(f.ep(), rudp::EncodeClose(tickets[5].conv, 0).view());
+    raws[5]->SendTo(f.ep(), kcp::EncodeClose(tickets[5].conv, 0).view());
     CHECK(WaitUntil([&] { return f.rec.closed_count() == 4; }));
     for (const int i : {1, 4})
     {
         auto& raw = *raws[static_cast<std::size_t>(i)];
         raw.Drain();
-        raw.SendTo(f.ep(), rudp::EncodePing(tickets[static_cast<std::size_t>(i)].conv).view());
-        CHECK(RecvReply(raw)->type == rudp::PacketType::Pong);
+        raw.SendTo(f.ep(), kcp::EncodePing(tickets[static_cast<std::size_t>(i)].conv).view());
+        CHECK(RecvReply(raw)->type == kcp::PacketType::Pong);
     }
 }
 
@@ -1131,7 +1131,7 @@ void TestTickIntervalDrivesLatency()
     Fixture f;
     f.rec.on_message = [](IConnection& c, std::string_view sv) { Echo(c, sv); };
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     KcpPeer peer(raw, f.ep(), t.conv);
     CHECK(peer.Handshake(t));
     const auto start = std::chrono::steady_clock::now();
@@ -1161,7 +1161,7 @@ void TestIdleSessionsDoNotSpinTheLoop()
     {
         raws.push_back(std::make_unique<RawUdp>());
         SendHello(*raws.back(), f.ep(), f.Ticket());
-        CHECK(RecvReply(*raws.back())->type == rudp::PacketType::Accept);
+        CHECK(RecvReply(*raws.back())->type == kcp::PacketType::Accept);
     }
     CHECK(WaitUntil([&] { return f.rec.connected_count() == 30; }));
     std::this_thread::sleep_for(150ms);
@@ -1176,7 +1176,7 @@ void TestSessionGoesQuietAfterActivity()
     Fixture f;
     f.rec.on_message = [](IConnection& c, std::string_view sv) { Echo(c, sv); };
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     KcpPeer peer(raw, f.ep(), t.conv);
     CHECK(peer.Handshake(t));
     for (int i = 0; i < 5; ++i)
@@ -1199,7 +1199,7 @@ void TestDataIsAckedPromptly()
 {
     Fixture f; // 默认的批量配置：确认只能靠定时器发
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     KcpPeer peer(raw, f.ep(), t.conv);
     CHECK(peer.Handshake(t));
     const auto start = std::chrono::steady_clock::now();
@@ -1219,7 +1219,7 @@ void TestSessionsClosedWhileTickingLeaveTheRestWorking()
     constexpr int kN = 6;
     std::vector<std::unique_ptr<RawUdp>> raws;
     std::vector<std::unique_ptr<KcpPeer>> peers;
-    std::vector<RUdpTicket> tickets;
+    std::vector<KcpTicket> tickets;
     for (int i = 0; i < kN; ++i)
     {
         raws.push_back(std::make_unique<RawUdp>());
@@ -1235,7 +1235,7 @@ void TestSessionsClosedWhileTickingLeaveTheRestWorking()
     std::this_thread::sleep_for(100ms); // 沉默的几个在重传，处于活跃表里
     for (const int i : {2, 0, 3})
         raws[static_cast<std::size_t>(i)]->SendTo(
-            f.ep(), rudp::EncodeClose(tickets[static_cast<std::size_t>(i)].conv, 0).view());
+            f.ep(), kcp::EncodeClose(tickets[static_cast<std::size_t>(i)].conv, 0).view());
     CHECK(WaitUntil([&] { return f.rec.closed_count() == 3; }));
     for (const int i : {1, 4, 5})
     {
@@ -1249,12 +1249,12 @@ void TestSessionsClosedWhileTickingLeaveTheRestWorking()
 // 会话的数据通路（用 KcpPeer 讲真实 KCP）：消息边界与顺序、对端的超限消息按协议错误关闭。
 void TestDataPathAndOversizeFromPeer()
 {
-    RUdpServerOptions o;
-    o.rudp.max_message_size = 1000;
+    KcpServerOptions o;
+    o.kcp.max_message_size = 1000;
     Fixture f(std::move(o));
     f.rec.on_message = [](IConnection& c, std::string_view sv) { Echo(c, sv); };
     RawUdp raw;
-    const RUdpTicket t = f.Ticket();
+    const KcpTicket t = f.Ticket();
     KcpPeer peer(raw, f.ep(), t.conv);
     CHECK(peer.Handshake(t));
     peer.Send("one");
@@ -1268,7 +1268,7 @@ void TestDataPathAndOversizeFromPeer()
     CHECK(peer.RunUntil([&] { return f.rec.closed_count() >= 1; }));
     const auto c = f.rec.WaitClosed(0);
     CHECK(c.reason == CloseReason::ProtocolError);
-    CHECK(peer.RunUntil([&] { return peer.CountControls(rudp::PacketType::Close) >= 1; }));
+    CHECK(peer.RunUntil([&] { return peer.CountControls(kcp::PacketType::Close) >= 1; }));
     CHECK(f.stats().messages_in == 3);
 }
 
@@ -1320,6 +1320,6 @@ int main()
     RUN(TestDataIsAckedPromptly);
     RUN(TestSessionsClosedWhileTickingLeaveTheRestWorking);
     RUN(TestDataPathAndOversizeFromPeer);
-    std::puts("rudp_server_test: ok");
+    std::puts("kcp_server_test: ok");
     return 0;
 }

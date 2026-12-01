@@ -1,4 +1,4 @@
-// 服务端 / 客户端 / Agent / shm / rudp 在哪些 loop 上工作：muduo 的 baseLoop 加可选的线程池。
+// 服务端 / 客户端 / Agent / shm / kcp 在哪些 loop 上工作：muduo 的 baseLoop 加可选的线程池。
 //
 // - base：acceptor / connector / 控制面在这个 loop 上。loop 跑在用户自己的线程里（Run），或是 EventLoopGroup 的一个 loop；
 //   要求连接有可以跨线程使用的 ConnectionHandle（driven_by_caller，或 group 里的 loop），否则 LOG_FATAL。
@@ -36,7 +36,7 @@ struct LoopSource
     bool Stopping() const noexcept { return !base->accepting() || (workers != nullptr && workers->stopping()); }
     // acceptor / connector 所在的 loop。
     EventLoop& ControlLoop() const { return *base; }
-    // 全部 io loop 的个数与第 i 个（rudp 的 reuse_port 每个 loop 一个 socket）：有 workers 是 workers 的全部 loop，否则只有 base。
+    // 全部 io loop 的个数与第 i 个（kcp 的 reuse_port 每个 loop 一个 socket）：有 workers 是 workers 的全部 loop，否则只有 base。
     std::size_t IoLoopCount() const { return workers != nullptr ? workers->size() : 1; }
     EventLoop& IoLoopAt(std::size_t i) const { return workers != nullptr ? workers->LoopAt(i) : *base; }
     // 新连接落在哪个 loop：workers 里连接数最少的，没有 workers 就是 base。

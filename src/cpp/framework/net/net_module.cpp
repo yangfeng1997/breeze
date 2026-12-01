@@ -272,17 +272,17 @@ std::expected<IServer*, Error> NetModule::AddServer(std::string_view endpoint,
                 "net: 端点 '{}' 是 tls://，但没有 TLS 服务端上下文（net.tls.cert_chain_file / private_key_file）",
                 endpoint));
     const auto& ep = parsed->base;
-    if (const auto udp = RUdpEndpoint::From(ep))
+    if (const auto udp = KcpEndpoint::From(ep))
     {
-        RUdpServerOptions o;
+        KcpServerOptions o;
         o.connection = options.connection;
-        o.rudp = options_.rudp;
+        o.kcp = options_.kcp;
         o.reuse_port = options_.rudp_reuse_port;
         o.accept_filter = std::move(options.accept_filter);
-        auto s = AddRUdpServer(*udp, handler, std::move(o));
+        auto s = AddKcpServer(*udp, handler, std::move(o));
         if (!s)
             return std::unexpected(s.error());
-        return static_cast<IServer*>(*s); // factory 与 options.tcp / backlog 对 rudp 没有意义，丢掉
+        return static_cast<IServer*>(*s); // factory 与 options.tcp / backlog 对 kcp 没有意义，丢掉
     }
     const auto tcp = TcpEndpoint::From(ep);
     const auto uds = tcp ? std::optional<UdsEndpoint>{} : UdsEndpoint::From(ep);
@@ -396,9 +396,9 @@ std::expected<IClient*, Error> NetModule::AddClient(std::string_view endpoint,
         return Fail(Errc::Module,
                     fmt::format("net: 端点 '{}' 是 tls://，但没有 TLS 客户端上下文（net.tls.server_name）", endpoint));
     const auto& ep = parsed->base;
-    if (RUdpEndpoint::From(ep))
+    if (KcpEndpoint::From(ep))
         return Fail(Errc::Module,
-                    fmt::format("net: 对端端点 '{}' 是 rudp（udp）：客户端要凭控制面发的票据握手，请用 AddRUdpClient",
+                    fmt::format("net: 对端端点 '{}' 是 kcp（udp）：客户端要凭控制面发的票据握手，请用 AddKcpClient",
                                 endpoint));
     const auto tcp = TcpEndpoint::From(ep);
     const auto uds = tcp ? std::optional<UdsEndpoint>{} : UdsEndpoint::From(ep);
@@ -562,52 +562,52 @@ std::expected<IClient*, Error> NetModule::AddIoClient(std::string_view endpoint,
     return MakeStreamClient(tcp, uds, handler, factory, std::move(co), policy);
 }
 
-std::expected<RUdpServer*, Error> NetModule::AddRUdpServer(const RUdpEndpoint& endpoint, IMainLoopHandler& handler)
+std::expected<KcpServer*, Error> NetModule::AddKcpServer(const KcpEndpoint& endpoint, IMainLoopHandler& handler)
 {
-    RUdpServerOptions o;
+    KcpServerOptions o;
     o.connection = options_.connection;
-    o.rudp = options_.rudp;
+    o.kcp = options_.kcp;
     o.reuse_port = options_.rudp_reuse_port;
-    return AddRUdpServer(endpoint, handler, std::move(o));
+    return AddKcpServer(endpoint, handler, std::move(o));
 }
 
-std::expected<RUdpServer*, Error> NetModule::AddRUdpServer(const RUdpEndpoint& endpoint,
+std::expected<KcpServer*, Error> NetModule::AddKcpServer(const KcpEndpoint& endpoint,
                                                            IMainLoopHandler& handler,
-                                                           RUdpServerOptions options)
+                                                           KcpServerOptions options)
 {
-    if (auto r = CheckPhase("AddRUdpServer"); !r)
+    if (auto r = CheckPhase("AddKcpServer"); !r)
         return std::unexpected(r.error());
-    if (!options.rudp.Valid())
+    if (!options.kcp.Valid())
         return Fail(Errc::Module,
-                    fmt::format("net: rudp 服务端 {} 的传输参数不合法（见 RUdpOptions::Valid）", endpoint.ToString()));
+                    fmt::format("net: kcp 服务端 {} 的传输参数不合法（见 KcpOptions::Valid）", endpoint.ToString()));
     IConnectionHandler& wrapped = executor_.Wrap(handler);
-    auto server = std::make_unique<RUdpServer>(base_, endpoint, std::move(options), wrapped, workers_.get());
-    RUdpServer* raw = server.get();
+    auto server = std::make_unique<KcpServer>(base_, endpoint, std::move(options), wrapped, workers_.get());
+    KcpServer* raw = server.get();
     servers_.push_back(std::move(server));
     return raw;
 }
 
-std::expected<RUdpClient*, Error> NetModule::AddRUdpClient(const RUdpEndpoint& server, IMainLoopHandler& handler)
+std::expected<KcpClient*, Error> NetModule::AddKcpClient(const KcpEndpoint& server, IMainLoopHandler& handler)
 {
-    RUdpClientOptions o;
+    KcpClientOptions o;
     o.connection = options_.connection;
-    o.rudp = options_.rudp;
-    return AddRUdpClient(server, handler, std::move(o));
+    o.kcp = options_.kcp;
+    return AddKcpClient(server, handler, std::move(o));
 }
 
-std::expected<RUdpClient*, Error> NetModule::AddRUdpClient(const RUdpEndpoint& server,
+std::expected<KcpClient*, Error> NetModule::AddKcpClient(const KcpEndpoint& server,
                                                            IMainLoopHandler& handler,
-                                                           RUdpClientOptions options)
+                                                           KcpClientOptions options)
 {
-    if (auto r = CheckPhase("AddRUdpClient"); !r)
+    if (auto r = CheckPhase("AddKcpClient"); !r)
         return std::unexpected(r.error());
-    if (!options.rudp.Valid())
+    if (!options.kcp.Valid())
         return Fail(Errc::Module,
-                    fmt::format("net: rudp 客户端 {} 的传输参数不合法（见 RUdpOptions::Valid）", server.ToString()));
+                    fmt::format("net: kcp 客户端 {} 的传输参数不合法（见 KcpOptions::Valid）", server.ToString()));
     IConnectionHandler& wrapped = executor_.Wrap(handler);
-    auto client = std::make_unique<RUdpClient>(base_, server, std::move(options), wrapped);
-    RUdpClient* raw = client.get();
-    rudp_clients_.push_back(std::move(client));
+    auto client = std::make_unique<KcpClient>(base_, server, std::move(options), wrapped);
+    KcpClient* raw = client.get();
+    kcp_clients_.push_back(std::move(client));
     return raw;
 }
 
@@ -619,7 +619,7 @@ void NetModule::Rollback()
         s->Stop();
     for (auto& c : clients_)
         c->Stop();
-    for (auto& c : rudp_clients_)
+    for (auto& c : kcp_clients_)
         c->Stop(); // 业务可能已经 Start 过（Start 之后装配的话）；没 Start 过是空操作
     if (workers_)
         workers_->Shutdown(std::chrono::milliseconds::zero());

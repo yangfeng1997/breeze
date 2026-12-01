@@ -19,7 +19,7 @@
 #include "base/net/endpoint/endpoint.h"
 #include "base/net/loop/channel.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/rudp/rudp_options.h"
+#include "base/net/kcp/kcp_options.h"
 #include "base/net/socket/unique_fd.h"
 
 namespace breeze
@@ -43,22 +43,22 @@ public:
     // 服务端：bind 到 local 并登记进 loop（loop 线程上一步到位）。成功时 out 有值，失败返回 errno（out 不变）。
     [[nodiscard]] static int OpenServer(EventLoop& loop,
                                         const Endpoint& local,
-                                        const RUdpOptions& options,
+                                        const KcpOptions& options,
                                         IDatagramHandler& handler,
                                         std::unique_ptr<UdpSocket>& out,
                                         bool reuse_port = false);
     // 客户端：connect 到 peer（UDP 的 connect 只设默认对端，立即返回）。
     [[nodiscard]] static int OpenClient(EventLoop& loop,
                                         const Endpoint& peer,
-                                        const RUdpOptions& options,
+                                        const KcpOptions& options,
                                         IDatagramHandler& handler,
                                         std::unique_ptr<UdpSocket>& out);
 
     // 只 bind、不登记：任意线程可调，失败的 errno 直接返回；成功后收到的数据报在内核缓冲里排着，Attach 之后才被读。
-    // RUdpServer::Start 在调用线程里 bind，再把 Attach 投给 loop，调用方不用等 loop。
+    // KcpServer::Start 在调用线程里 bind，再把 Attach 投给 loop，调用方不用等 loop。
     [[nodiscard]] static int PrepareServer(EventLoop& loop,
                                            const Endpoint& local,
-                                           const RUdpOptions& options,
+                                           const KcpOptions& options,
                                            IDatagramHandler& handler,
                                            std::unique_ptr<UdpSocket>& out,
                                            bool reuse_port = false);
@@ -99,7 +99,7 @@ private:
                     const Endpoint& ep,
                     bool server,
                     bool attach,
-                    const RUdpOptions& options,
+                    const KcpOptions& options,
                     IDatagramHandler& handler,
                     std::unique_ptr<UdpSocket>& out,
                     bool reuse_port = false);

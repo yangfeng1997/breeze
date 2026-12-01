@@ -1,4 +1,4 @@
-// rudp 会话：IConnection 接口的实现，KCP 之上的一条可靠有序的消息通道。设计见 docs/网络库设计.md §4.14。
+// kcp 会话：IConnection 接口的实现，KCP 之上的一条可靠有序的消息通道。设计见 docs/网络库设计.md §4.14。
 //
 // 没有自己的 fd：服务端所有会话共用一个 UDP socket，由服务端按来源地址把数据报分给会话；客户端的 socket 归客户端。
 // 所以它不注册任何事件源。会话不自己起定时器：拥有者（服务端 / 客户端）每个 interval 调一次 Tick。
@@ -9,8 +9,8 @@
 // Tick 没到点就直接返回（仍在表里）；有待发的确认 / 排队的数据 / 新来的 Input、Send 才下一拍就推进。
 // 往返时间长（几十毫秒以上）时，每条消息的在途时间里会话都在活跃表里，这一步才省得下东西。
 //
-// 与 StreamConnection 的语义差异（都写在 IConnection 接口的注释之外，因为是 rudp 特有的）：
-// - 消息自带边界，没有 codec；单条消息上限是 RUdpOptions::max_message_size，
+// 与 StreamConnection 的语义差异（都写在 IConnection 接口的注释之外，因为是 kcp 特有的）：
+// - 消息自带边界，没有 codec；单条消息上限是 KcpOptions::max_message_size，
 //   超限的 Send 与 TCP 的 codec 超限一样关连接。
 // - PauseRead：停止向 handler 交付，消息留在 KCP 的接收队列里，队列占满接收窗口后对端自然被拖慢（真背压，不丢）。
 //   ResumeRead 后在下一次 Tick（≤ interval_ms）里补交付，不在调用栈里直接交付：调用方可能就在 OnMessage 里。
@@ -38,17 +38,17 @@
 #include "base/net/connection/connection_options.h"
 #include "base/net/endpoint/peer_info.h"
 #include "base/net/loop/connection_table.h"
-#include "base/net/rudp/internal/kcp_session.h"
-#include "base/net/rudp/internal/udp_socket.h"
-#include "base/net/rudp/rudp_options.h"
-#include "base/net/rudp/rudp_protocol.h"
+#include "base/net/kcp/internal/kcp_session.h"
+#include "base/net/kcp/internal/udp_socket.h"
+#include "base/net/kcp/kcp_options.h"
+#include "base/net/kcp/kcp_protocol.h"
 
 namespace breeze
 {
 
 class EventLoop;
 
-class RUdpConnection final : public IConnection
+class KcpConnection final : public IConnection
 {
 public:
     // 会话的拥有者（服务端 / 客户端）。
@@ -57,9 +57,9 @@ public:
     public:
         // 会话回收前、OnClosed 之前调用：把它从自己的会话表里摘掉。只会调用一次，且不在 Tick 的遍历里。
         // 此时会话若还在活跃表里（ticking() 为真），拥有者要一并摘掉。
-        virtual void OnConnectionDetached(RUdpConnection& conn) noexcept = 0;
+        virtual void OnConnectionDetached(KcpConnection& conn) noexcept = 0;
         // 静止的会话被唤醒（有了要 Tick 的事）：拥有者把它放进活跃表并保证定时器在跑。只在 ticking() 由假变真时调一次。
-        virtual void OnConnectionWake(RUdpConnection& conn) noexcept = 0;
+        virtual void OnConnectionWake(KcpConnection& conn) noexcept = 0;
 
     protected:
         ~Owner() = default;
@@ -69,7 +69,7 @@ public:
     // 调用方须在 loop 线程上，且已 table().TryReserve() 成功。KCP 创建失败（内存不足）返回空，此时没有占槽，
     // 调用方自己归还名额。peer_addr 为空 = socket 已 connect（客户端），否则是服务端收包时的来源地址。
     // socket / handler / owner 必须比本会话活得久（回收之前）。
-    static RUdpConnection* Create(EventLoop& loop,
+    static KcpConnection* Create(EventLoop& loop,
                                   UdpSocket& socket,
                                   const sockaddr_storage* peer_addr,
                                   socklen_t peer_len,
@@ -78,9 +78,9 @@ public:
                                   IConnectionHandler& handler,
                                   Owner& owner,
                                   const ConnectionOptions& conn_options,
-                                  const RUdpOptions& rudp_options);
+                                  const KcpOptions& kcp_options);
 
-    ~RUdpConnection() override;
+    ~KcpConnection() override;
 
     SendResult Send(SharedBuffer payload) override;
     SendResult Send(std::span<const std::byte> payload) override;
@@ -98,7 +98,7 @@ public:
     void Establish();
 
     // 拥有者把属于本会话的数据报交过来（已按来源 / conv 找到会话，Hello / Accept / Reject 不会到这里）。
-    void OnPacket(const rudp::Packet& packet);
+    void OnPacket(const kcp::Packet& packet);
 
     // 活跃表里的会话每个 interval 调一次：补交付、推进 KCP、释放已进窗口的积压、判链路死、优雅关闭收尾。
     // 返回是否还需要继续 Tick；false 时 ticking() 已变假，拥有者把它从活跃表摘掉。
@@ -128,7 +128,7 @@ private:
         std::uint32_t bytes;
     };
 
-    RUdpConnection(EventLoop& loop,
+    KcpConnection(EventLoop& loop,
                    UdpSocket& socket,
                    const sockaddr_storage* peer_addr,
                    socklen_t peer_len,
@@ -138,7 +138,7 @@ private:
                    IConnectionHandler& handler,
                    Owner& owner,
                    const ConnectionOptions& conn_options,
-                   const RUdpOptions& rudp_options,
+                   const KcpOptions& kcp_options,
                    ConnectionTable::Slot& slot,
                    std::uint32_t slot_index,
                    ConnectionHandle handle);
@@ -155,7 +155,7 @@ private:
     void ReleaseSent();
     void Wake();
     void CloseWith(CloseReason reason, int sys_errno);
-    void SendControl(const rudp::Control& c) noexcept;
+    void SendControl(const kcp::Control& c) noexcept;
     static void KcpOutput(void* user, std::span<const std::byte> segment);
     CloseReason PeerCloseReason() const noexcept
     {

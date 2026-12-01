@@ -11,7 +11,7 @@
 # UDP 最多约 2.5 万条连接（本机的临时端口范围与 bind 的限制，见 net_bench.cpp 的 kScaleThreshold 旁注释），
 # 所以 UDP 用 1000 / 5000 / 10000 / 25000。
 # 实现：tcp = raw / muduo / breeze / breeze-mainloop；uds = raw / breeze / breeze-mainloop；
-#       udp = raw-udp / rudp / rudp-mainloop。重复在最外层、实现在内层交错，取中位数。
+#       udp = raw-udp / kcp / kcp-mainloop。重复在最外层、实现在内层交错，取中位数。
 # 用法：bench/run_scale.sh [net_bench 路径] [第 3 组重复次数] [第 4 组重复次数]
 #   SUMMARIZE_ONLY=1 RAW=<结果文件> RAW_MEM=<内存结果文件> bench/run_scale.sh   只重新汇总
 # 绑核同 run_baseline.sh（服务端 cpu2、主循环 cpu12、压测线程 cpu4/6/8/10）。
@@ -28,7 +28,7 @@ impls_for() {
   case "$1" in
     tcp) echo raw muduo breeze breeze-mainloop ;;
     uds) echo raw breeze breeze-mainloop ;;
-    udp) echo raw-udp rudp rudp-mainloop ;;
+    udp) echo raw-udp kcp kcp-mainloop ;;
   esac
 }
 conns_for() { # 传输 → 连接数列表
@@ -126,7 +126,7 @@ def med(key, field):
 
 SPECS = [("tcp", "TCP", ["raw", "muduo", "breeze", "breeze-mainloop"], [1000, 5000, 10000, 100000]),
          ("uds", "UDS", ["raw", "breeze", "breeze-mainloop"], [1000, 5000, 10000, 100000]),
-         ("udp", "UDP", ["raw-udp", "rudp", "rudp-mainloop"], [1000, 5000, 10000, 25000])]
+         ("udp", "UDP", ["raw-udp", "kcp", "kcp-mainloop"], [1000, 5000, 10000, 25000])]
 LOAD = 50000
 
 def fmt_n(n):

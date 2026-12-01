@@ -1,8 +1,8 @@
-#include "base/net/rudp/rudp_protocol.h"
+#include "base/net/kcp/kcp_protocol.h"
 
 #include <algorithm>
 
-namespace breeze::rudp
+namespace breeze::kcp
 {
 
 namespace
@@ -145,4 +145,4 @@ Control EncodeClose(std::uint32_t conv, std::uint8_t reason) noexcept
 
 std::uint32_t PeekKcpConv(std::span<const std::byte> seg) noexcept { return seg.size() < 4 ? 0 : ReadLe32(seg.data()); }
 
-} // namespace breeze::rudp
+} // namespace breeze::kcp

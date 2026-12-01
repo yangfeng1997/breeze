@@ -1,4 +1,4 @@
-// rudp 测试共用的小工具（只给 *_test.cpp 用，不进库）：原始 UDP 对端、可丢包 / 复制 / 乱序的 UDP 代理。
+// kcp 测试共用的小工具（只给 *_test.cpp 用，不进库）：原始 UDP 对端、可丢包 / 复制 / 乱序的 UDP 代理。
 // 都是阻塞风格 + 带超时，卡死会失败而不是挂住 ctest。
 
 #pragma once
@@ -18,11 +18,11 @@
 #include <thread>
 #include <vector>
 
-#include "base/net/rudp/internal/kcp_session.h"
-#include "base/net/rudp/rudp_endpoint.h"
-#include "base/net/rudp/rudp_options.h"
-#include "base/net/rudp/rudp_protocol.h"
-#include "base/net/rudp/rudp_ticket.h"
+#include "base/net/kcp/internal/kcp_session.h"
+#include "base/net/kcp/kcp_endpoint.h"
+#include "base/net/kcp/kcp_options.h"
+#include "base/net/kcp/kcp_protocol.h"
+#include "base/net/kcp/kcp_ticket.h"
 #include "base/net/socket/socket_address.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/testing/net_test_util.h"
@@ -44,9 +44,9 @@ inline Endpoint Loopback(std::uint16_t port = 0)
     return *ep;
 }
 
-inline RUdpEndpoint RUdpLoopback(std::uint16_t port = 0)
+inline KcpEndpoint KcpLoopback(std::uint16_t port = 0)
 {
-    const auto ep = RUdpEndpoint::Make("127.0.0.1", port);
+    const auto ep = KcpEndpoint::Make("127.0.0.1", port);
     CHECK(ep.has_value());
     return *ep;
 }
@@ -286,12 +286,12 @@ class KcpPeer
 public:
     struct Control
     {
-        rudp::PacketType type;
+        kcp::PacketType type;
         std::uint32_t conv;
         std::uint8_t reason;
     };
 
-    KcpPeer(RawUdp& udp, const Endpoint& server, std::uint32_t conv, const RUdpOptions& options = {})
+    KcpPeer(RawUdp& udp, const Endpoint& server, std::uint32_t conv, const KcpOptions& options = {})
         : udp_(udp)
         , server_(server)
         , conv_(conv)
@@ -306,9 +306,9 @@ public:
 
     // 发 Hello，等 Accept（期间的其它包记入 controls）。
     // 返回是否收到 Accept；收到 Reject 返回 false，原因在 last_reject()。
-    bool Handshake(const RUdpTicket& ticket, std::chrono::milliseconds timeout = 2s)
+    bool Handshake(const KcpTicket& ticket, std::chrono::milliseconds timeout = 2s)
     {
-        const auto c = rudp::EncodeHello(ticket.conv, ticket.token);
+        const auto c = kcp::EncodeHello(ticket.conv, ticket.token);
         udp_.SendTo(server_, c.view());
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         while (std::chrono::steady_clock::now() < deadline)
@@ -317,25 +317,25 @@ public:
             Run(20ms);
             for (std::size_t i = before; i < controls_.size(); ++i)
             {
-                if (controls_[i].type == rudp::PacketType::Accept)
+                if (controls_[i].type == kcp::PacketType::Accept)
                     return true;
-                if (controls_[i].type == rudp::PacketType::Reject)
+                if (controls_[i].type == kcp::PacketType::Reject)
                 {
-                    last_reject_ = static_cast<rudp::RejectReason>(controls_[i].reason);
+                    last_reject_ = static_cast<kcp::RejectReason>(controls_[i].reason);
                     return false;
                 }
             }
         }
         return false;
     }
-    rudp::RejectReason last_reject() const { return last_reject_; }
+    kcp::RejectReason last_reject() const { return last_reject_; }
 
     void Send(std::string_view msg)
     {
         std::uint32_t frags = 0;
         CHECK(kcp_->Send(ToBytes(msg), frags) == 0);
     }
-    void SendControl(const rudp::Control& c) { udp_.SendTo(server_, c.view()); }
+    void SendControl(const kcp::Control& c) { udp_.SendTo(server_, c.view()); }
     void SendRaw(std::span<const std::byte> d) { udp_.SendTo(server_, d); }
 
     // 驱动 d 毫秒。
@@ -373,7 +373,7 @@ public:
 
     const std::vector<std::string>& messages() const { return messages_; }
     const std::vector<Control>& controls() const { return controls_; }
-    std::size_t CountControls(rudp::PacketType t) const
+    std::size_t CountControls(kcp::PacketType t) const
     {
         std::size_t n = 0;
         for (const auto& c : controls_)
@@ -387,17 +387,17 @@ private:
         auto* self = static_cast<KcpPeer*>(user);
         Bytes d;
         d.reserve(seg.size() + 1);
-        d.push_back(rudp::DataHeader());
+        d.push_back(kcp::DataHeader());
         d.insert(d.end(), seg.begin(), seg.end());
         self->udp_.SendTo(self->server_, d);
     }
 
     void OnDatagram(const Bytes& dg)
     {
-        const auto p = rudp::Parse(dg);
+        const auto p = kcp::Parse(dg);
         if (!p)
             return;
-        if (p->type == rudp::PacketType::Data)
+        if (p->type == kcp::PacketType::Data)
         {
             if (kcp_->Input(p->body, KcpNowMs()) < 0)
                 return;
@@ -421,7 +421,7 @@ private:
     std::unique_ptr<KcpSession> kcp_;
     std::vector<std::string> messages_;
     std::vector<Control> controls_;
-    rudp::RejectReason last_reject_{};
+    kcp::RejectReason last_reject_{};
 };
 
 } // namespace breeze::testing

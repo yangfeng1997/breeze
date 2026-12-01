@@ -1,4 +1,4 @@
-// 客户端的传输无关接口：TcpClient / UdsClient / RUdpClient / AgentClient 都实现它（TCP 与 UDS 的两个内部都组合同一个 StreamDialer）。
+// 客户端的传输无关接口：TcpClient / UdsClient / KcpClient / AgentClient 都实现它（TCP 与 UDS 的两个内部都组合同一个 StreamDialer）。
 // NetModule 经它持有各种客户端，业务代码经它发送；要类型化的端点与选项，直接用具体类。
 // 设计见 docs/网络库设计.md §4.1 / §4.13。
 
@@ -16,7 +16,7 @@ namespace breeze
 
 // 每次连接尝试失败时回调（IO 线程，必须非阻塞、noexcept）：OnClosed 只在连接建立之后才有，连不上要靠它观察。
 // will_retry 为 false 表示遇到不可重试的错误（字节流：EACCES / EPERM / EAFNOSUPPORT / EBADF / EFAULT / ENOTSOCK / EINVAL /
-// ENAMETOOLONG；rudp：握手超时）：状态已回到 Idle，此后不再尝试，需要调用方显式 Start() 重来（回调里直接调 Start() 是合法的）。
+// ENAMETOOLONG；kcp：握手超时）：状态已回到 Idle，此后不再尝试，需要调用方显式 Start() 重来（回调里直接调 Start() 是合法的）。
 // 放在各客户端的选项里而不是 IConnectionHandler：服务端也用后者。
 using ConnectFailedCallback = std::move_only_function<void(int sys_errno, bool will_retry) noexcept>;
 

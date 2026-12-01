@@ -1,4 +1,4 @@
-// rudp 的数据报格式：握手、心跳、关闭是自己的控制包，数据包里装 KCP 段。设计见 docs/网络库设计.md §4.14。
+// kcp 的数据报格式：握手、心跳、关闭是自己的控制包，数据包里装 KCP 段。设计见 docs/网络库设计.md §4.14。
 //
 // 每个数据报第一个字节是 0xA0 | 类型。整数一律小端（与 KCP 一致）。
 //   Hello  [hdr][version u8][conv u32][token 16]   客户端 → 服务端：出示准入票据
@@ -9,7 +9,7 @@
 //   Close  [hdr][conv u32][reason u8]              任一方：会话结束
 //
 // 服务端回应的控制包都不比触发它的包大（Reject 2 字节 < Hello 22 字节；Close 6 字节 < 最小的 Data 25 字节），
-// 所以不能被拿来放大流量。Parse 是严格的：长度必须正好，多一个字节也丢（rudp_protocol_test）。
+// 所以不能被拿来放大流量。Parse 是严格的：长度必须正好，多一个字节也丢（kcp_protocol_test）。
 
 #pragma once
 
@@ -19,7 +19,7 @@
 #include <optional>
 #include <span>
 
-namespace breeze::rudp
+namespace breeze::kcp
 {
 
 inline constexpr std::uint8_t kVersion = 1;
@@ -100,4 +100,4 @@ constexpr std::byte DataHeader() noexcept
 // KCP 段头里的 conv（前 4 字节小端）；不够 4 字节返回 0。
 std::uint32_t PeekKcpConv(std::span<const std::byte> kcp_segment) noexcept;
 
-} // namespace breeze::rudp
+} // namespace breeze::kcp

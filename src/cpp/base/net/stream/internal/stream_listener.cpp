@@ -184,7 +184,7 @@ int StreamListener::Start()
 {
     Impl& m = *impl_;
     if (m.endpoint.kind() == Endpoint::Kind::Udp)
-        return EPROTONOSUPPORT; // 数据报端点要数据报的服务端（rudp），字节流的不收
+        return EPROTONOSUPPORT; // 数据报端点要数据报的服务端（kcp），字节流的不收
     if (m.options.tls && m.endpoint.kind() != Endpoint::Kind::Tcp)
         return EPROTONOSUPPORT; // 层（TLS）只用于 TCP；UDS 上配了它不能静默忽略
     if (!m.src.Running())

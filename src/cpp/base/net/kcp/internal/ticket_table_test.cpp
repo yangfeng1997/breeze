@@ -1,7 +1,7 @@
 // 准入票据表：一次性、过期、token 错不烧票据、容量、conv 冲突、并发签发与取用。
 // 时间都由测试传入（TicketTable 的 now 参数），不睡觉。无测试框架依赖：失败即 abort。
 
-#include "base/net/rudp/internal/ticket_table.h"
+#include "base/net/kcp/internal/ticket_table.h"
 
 #include <atomic>
 #include <cstdio>
@@ -30,9 +30,9 @@ namespace
 
 const Clock::time_point t0 = Clock::time_point{} + 1000s;
 
-RUdpTicket MakeTicket(std::uint32_t conv, int fill)
+KcpTicket MakeTicket(std::uint32_t conv, int fill)
 {
-    RUdpTicket t;
+    KcpTicket t;
     t.conv = conv;
     t.token.fill(static_cast<std::byte>(fill));
     return t;
@@ -70,7 +70,7 @@ void TestIssueIsRandom()
 void TestSingleUse()
 {
     TicketTable tbl(10);
-    const RUdpTicket t = MakeTicket(5, 0xAB);
+    const KcpTicket t = MakeTicket(5, 0xAB);
     CHECK(tbl.Add(t, 10s, t0));
     CHECK(tbl.Consume(t.conv, t.token, t0));
     CHECK(!tbl.Consume(t.conv, t.token, t0));
@@ -80,9 +80,9 @@ void TestSingleUse()
 void TestWrongTokenDoesNotBurn()
 {
     TicketTable tbl(10);
-    const RUdpTicket t = MakeTicket(5, 0xAB);
+    const KcpTicket t = MakeTicket(5, 0xAB);
     CHECK(tbl.Add(t, 10s, t0));
-    RUdpTicket forged = t;
+    KcpTicket forged = t;
     forged.token[15] ^= std::byte{1}; // 只差最后一个字节
     CHECK(!tbl.Consume(forged.conv, forged.token, t0));
     forged = t;
@@ -104,7 +104,7 @@ void TestUnknownConv()
 void TestExpiry()
 {
     TicketTable tbl(10);
-    const RUdpTicket t = MakeTicket(5, 1);
+    const KcpTicket t = MakeTicket(5, 1);
     CHECK(tbl.Add(t, 10s, t0));
     CHECK(!tbl.Consume(t.conv, t.token, t0 + 10s)); // 正好到期
     CHECK(tbl.size() == 0);                         // 顺手删了
@@ -130,8 +130,8 @@ void TestAddValidation()
 void TestConvConflict()
 {
     TicketTable tbl(10);
-    const RUdpTicket a = MakeTicket(5, 1);
-    const RUdpTicket b = MakeTicket(5, 2);
+    const KcpTicket a = MakeTicket(5, 1);
+    const KcpTicket b = MakeTicket(5, 2);
     CHECK(tbl.Add(a, 10s, t0));
     CHECK(!tbl.Add(b, 10s, t0 + 1s));
     CHECK(tbl.Consume(a.conv, a.token, t0 + 2s)); // a 没被覆盖
@@ -146,8 +146,8 @@ void TestConvConflict()
 void TestConvConflictBoundary()
 {
     TicketTable tbl(10);
-    const RUdpTicket a = MakeTicket(5, 1);
-    const RUdpTicket b = MakeTicket(5, 2);
+    const KcpTicket a = MakeTicket(5, 1);
+    const KcpTicket b = MakeTicket(5, 2);
     CHECK(tbl.Add(a, 500ms, t0));
     CHECK(!tbl.Add(b, 10s, t0 + 499ms)); // 还差 1ms：冲突
     CHECK(tbl.Add(b, 10s, t0 + 500ms));  // 正好到期：可以顶掉
@@ -205,7 +205,7 @@ void TestConcurrent()
     constexpr int kTotal = kPerIssuer * kIssuers;
 
     std::mutex mu;
-    std::vector<RUdpTicket> handoff;
+    std::vector<KcpTicket> handoff;
     std::atomic<int> issued{0};
     std::atomic<int> consumed{0};
 
@@ -234,7 +234,7 @@ void TestConcurrent()
             {
                 for (;;)
                 {
-                    RUdpTicket t;
+                    KcpTicket t;
                     bool got = false;
                     {
                         const std::lock_guard lk(mu);

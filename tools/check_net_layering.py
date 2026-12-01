@@ -139,7 +139,7 @@ SELFTEST_BAD = [
     ("base/net/stream/internal/connector.cpp", "#include <sys/epoll.h>\n", "epoll"),
     ("base/net/stream/internal/connector.cpp", "int f() { return EPOLLIN; }\n", "epoll"),
     ("base/net/loop/event_loop.cpp", "void g(int fd) { ::epoll_ctl(fd, 1, 2, nullptr); }\n", "epoll"),
-    ("base/net/rudp/internal/udp_socket.cpp", "void g() { struct pollfd p; ::poll(&p, 1, 0); }\n", "poll"),
+    ("base/net/kcp/internal/udp_socket.cpp", "void g() { struct pollfd p; ::poll(&p, 1, 0); }\n", "poll"),
     ("base/net/stream/internal/acceptor.cpp", '#include "base/net/loop/poller/epoll_poller.h"\n', "poller-include"),
     ("base/net/loop/event_loop.cpp", '#include "base/net/loop/poller/poll_poller.h"\n', "poller-include"),
     ("base/net/stream/internal/stream_connection.cpp", "void g(int fd, char* b) { ::read(fd, b, 1); }\n", "raw-io"),

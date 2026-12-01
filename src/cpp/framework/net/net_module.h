@@ -1,6 +1,6 @@
 // 网络模块：装配 IO 线程（一个 base loop，加可选的 worker 线程组）、各传输的服务端 / 客户端（经 IServer / IClient
 // 接口持有）与 MainLoopExecutor，把连接事件回投 App 主循环。
-// IO 线程是 muduo 式的：NetModule 持有一个 base loop（自己的一个线程，负责 accept、客户端连接、Agent、rudp 客户端），
+// IO 线程是 muduo 式的：NetModule 持有一个 base loop（自己的一个线程，负责 accept、客户端连接、Agent、kcp 客户端），
 // io_threads 是另外的 worker 线程数——0 = 所有 IO 都在 base 上；N > 0 = 服务端接受的新连接分发到 N 个 worker。
 // 设计见 docs/网络库设计.md §5。这里只做装配，不含 IO 逻辑。
 //
@@ -36,9 +36,9 @@
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/net_stats.h"
-#include "base/net/rudp/rudp_client.h"
-#include "base/net/rudp/rudp_options.h"
-#include "base/net/rudp/rudp_server.h"
+#include "base/net/kcp/kcp_client.h"
+#include "base/net/kcp/kcp_options.h"
+#include "base/net/kcp/kcp_server.h"
 #include "base/net/stream/reconnect_policy.h"
 #include "base/net/stream/stream_options.h"
 #include "base/net/tcp/tcp_client.h"
@@ -70,13 +70,13 @@ struct AgentLinkOptions
 struct NetModuleOptions
 {
     // worker 线程数（muduo 的 setThreadNum）：0 = 所有 IO 都在 base 上（一个 IO 线程）；N > 0 = 服务端接受的新连接分发到 N 个 worker，
-    // base 只做 accept、客户端连接、Agent、rudp 客户端。0 到 256。
+    // base 只做 accept、客户端连接、Agent、kcp 客户端。0 到 256。
     std::uint32_t io_threads = 0;
     // 连接数上限：base 与每个 worker 的连接表都按它预分配（每槽 64 字节）。1 到 2^20。
     std::uint32_t max_connections_per_loop = 65536;
     ConnectionOptions connection; // AddServer / AddClient 不另给选项时用它
     TcpOptions tcp;               // 同上，只对 TCP 端点生效
-    RUdpOptions rudp; // 同上，只对 udp:// 端点（rudp）生效；net.proto 里还没有 rudp 段，配置驱动的构造用代码里的默认值
+    KcpOptions kcp; // 同上，只对 udp:// 端点（kcp）生效；net.proto 里还没有 kcp 段，配置驱动的构造用代码里的默认值
     InboundLimits inbound;
     AgentLinkOptions agent;
     std::size_t wake_budget = 1024;
@@ -90,7 +90,7 @@ struct NetModuleOptions
     // 帧选项；端点的路径（"ws://host:port/game" 里的 /game）覆盖 ws_server.path / ws_client.path。
     WsServerOptions ws_server;
     WsClientOptions ws_client;
-    // 不另给 RUdpServerOptions 时使用；SO_REUSEPORT 按全部 worker 分流（没有 worker 时只有 base 一个 socket）。
+    // 不另给 KcpServerOptions 时使用；SO_REUSEPORT 按全部 worker 分流（没有 worker 时只有 base 一个 socket）。
     bool rudp_reuse_port = false;
 };
 
@@ -116,10 +116,10 @@ public:
     // ws://ip:port[/path] | wss://ip:port[/path] | unix:///path | unix-abstract://name |
     // udp://ip:port（配置里直接写字符串）； 不合法返回错误并带上原字符串。**ws:// / wss:// 自带分帧**，用不带 codec
     // 工厂的重载；给它工厂是错误（不静默忽略）。 返回的指针在模块存活期内有效。 之后经 IClient::Send /
-    // ConnectionHandle 发送；handler 与 factory 要比 Shutdown 活得久。 udp:// 的 AddServer 装配的是 rudp
-    // 服务端（用模块的 rudp 与 rudp_reuse_port；显式选项里只有 connection 与 accept_filter 对它有意义），factory
-    // 对它被忽略：rudp 的消息自带边界，没有 codec。要签发票据就要拿到 RUdpServer， 用 AddRUdpServer（或对返回的
-    // IServer* 做 dynamic_cast）。 AddClient 不收 udp://：rudp 客户端要凭票据握手，用 AddRUdpClient。 不带 codec
+    // ConnectionHandle 发送；handler 与 factory 要比 Shutdown 活得久。 udp:// 的 AddServer 装配的是 kcp
+    // 服务端（用模块的 kcp 与 rudp_reuse_port；显式选项里只有 connection 与 accept_filter 对它有意义），factory
+    // 对它被忽略：kcp 的消息自带边界，没有 codec。要签发票据就要拿到 KcpServer， 用 AddKcpServer（或对返回的
+    // IServer* 做 dynamic_cast）。 AddClient 不收 udp://：kcp 客户端要凭票据握手，用 AddKcpClient。 不带 codec
     // 工厂：只收 ws:// / wss://（WebSocket 自带分帧，选项取 NetModuleOptions::ws_server）。
     std::expected<IServer*, Error> AddServer(std::string_view endpoint, IMainLoopHandler& handler);
     std::expected<IServer*, Error> AddServer(std::string_view endpoint,
@@ -183,18 +183,18 @@ public:
                                                   FrameCodecFactory factory,
                                                   ReconnectPolicy policy = {});
 
-    // rudp（可靠 UDP，KCP 之上）：设计与准入模型见 rudp/rudp_server.h、rudp_client.h。
-    // 服务端随模块启动；没给选项时用 NetModuleOptions 的 connection 与 rudp。rudp 选项不合法返回错误。
-    std::expected<RUdpServer*, Error> AddRUdpServer(const RUdpEndpoint& endpoint, IMainLoopHandler& handler);
-    std::expected<RUdpServer*, Error> AddRUdpServer(const RUdpEndpoint& endpoint,
+    // kcp（可靠 UDP，KCP 之上）：设计与准入模型见 kcp/kcp_server.h、kcp_client.h。
+    // 服务端随模块启动；没给选项时用 NetModuleOptions 的 connection 与 kcp。kcp 选项不合法返回错误。
+    std::expected<KcpServer*, Error> AddKcpServer(const KcpEndpoint& endpoint, IMainLoopHandler& handler);
+    std::expected<KcpServer*, Error> AddKcpServer(const KcpEndpoint& endpoint,
                                                     IMainLoopHandler& handler,
-                                                    RUdpServerOptions options);
+                                                    KcpServerOptions options);
     // 客户端**不随模块启动**：票据要等控制面发下来，业务拿到后（构造时给，或 SetTicket）自己调 Start()，
-    // 每次断线都要新票据（不自动重连）。随模块一起停。没给选项时用 NetModuleOptions 的 connection 与 rudp。
-    std::expected<RUdpClient*, Error> AddRUdpClient(const RUdpEndpoint& server, IMainLoopHandler& handler);
-    std::expected<RUdpClient*, Error> AddRUdpClient(const RUdpEndpoint& server,
+    // 每次断线都要新票据（不自动重连）。随模块一起停。没给选项时用 NetModuleOptions 的 connection 与 kcp。
+    std::expected<KcpClient*, Error> AddKcpClient(const KcpEndpoint& server, IMainLoopHandler& handler);
+    std::expected<KcpClient*, Error> AddKcpClient(const KcpEndpoint& server,
                                                     IMainLoopHandler& handler,
-                                                    RUdpClientOptions options);
+                                                    KcpClientOptions options);
 
     // 证书热更：按 NetModuleOptions::tls 里的文件路径重新读证书 / 私钥 / CA，重建 TLS 上下文并原子替换。
     // **之后新建的连接用新证书，已经建立的连接不受影响**（它们各自持有旧上下文，直到关闭）。
@@ -262,7 +262,7 @@ private:
     std::atomic<bool> base_done_{false}; // base_.Run() 已返回
     std::vector<std::unique_ptr<IServer>> servers_;
     std::vector<std::unique_ptr<IClient>> clients_;
-    std::vector<std::unique_ptr<RUdpClient>> rudp_clients_; // 不随模块启动，见 AddRUdpClient
+    std::vector<std::unique_ptr<KcpClient>> kcp_clients_; // 不随模块启动，见 AddKcpClient
     // tls:// / wss:// 用的上下文，Init 时按 NetModuleOptions::tls 建；之后指针本身不再变（ReloadTls
     // 只换里面的上下文）。
     std::shared_ptr<ReloadableTlsLayer> tls_server_;

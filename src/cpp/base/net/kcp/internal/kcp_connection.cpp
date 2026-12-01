@@ -1,4 +1,4 @@
-#include "base/net/rudp/internal/rudp_connection.h"
+#include "base/net/kcp/internal/kcp_connection.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -20,7 +20,7 @@ constexpr int kCloseRepeat = 3;
 
 } // namespace
 
-RUdpConnection* RUdpConnection::Create(EventLoop& loop,
+KcpConnection* KcpConnection::Create(EventLoop& loop,
                                        UdpSocket& socket,
                                        const sockaddr_storage* peer_addr,
                                        socklen_t peer_len,
@@ -29,18 +29,18 @@ RUdpConnection* RUdpConnection::Create(EventLoop& loop,
                                        IConnectionHandler& handler,
                                        Owner& owner,
                                        const ConnectionOptions& conn_options,
-                                       const RUdpOptions& rudp_options)
+                                       const KcpOptions& kcp_options)
 {
     loop.AssertInLoopThread();
     // 先建 KCP：失败时还没占槽，调用方只要归还名额。output 的 user 要等连接对象建好才有，下面补。
-    std::unique_ptr<KcpSession> kcp = KcpSession::Create(conv, rudp_options, &RUdpConnection::KcpOutput, nullptr);
+    std::unique_ptr<KcpSession> kcp = KcpSession::Create(conv, kcp_options, &KcpConnection::KcpOutput, nullptr);
     if (kcp == nullptr)
         return nullptr;
     ConnectionTable& table = loop.table();
     const std::uint32_t slot = table.Allocate(conn_options.high_water_mark);
     const std::uint32_t generation = table.slot(slot).generation.load(std::memory_order_relaxed);
     const ConnectionHandle handle = loop.MakeHandle(slot, generation);
-    std::unique_ptr<RUdpConnection> conn(new RUdpConnection(loop,
+    std::unique_ptr<KcpConnection> conn(new KcpConnection(loop,
                                                             socket,
                                                             peer_addr,
                                                             peer_len,
@@ -50,17 +50,17 @@ RUdpConnection* RUdpConnection::Create(EventLoop& loop,
                                                             handler,
                                                             owner,
                                                             conn_options,
-                                                            rudp_options,
+                                                            kcp_options,
                                                             table.slot(slot),
                                                             slot,
                                                             handle));
-    RUdpConnection* raw = conn.get();
+    KcpConnection* raw = conn.get();
     raw->kcp_->SetUser(raw);
     table.Install(slot, std::move(conn));
     return raw;
 }
 
-RUdpConnection::RUdpConnection(EventLoop& loop,
+KcpConnection::KcpConnection(EventLoop& loop,
                                UdpSocket& socket,
                                const sockaddr_storage* peer_addr,
                                socklen_t peer_len,
@@ -70,7 +70,7 @@ RUdpConnection::RUdpConnection(EventLoop& loop,
                                IConnectionHandler& handler,
                                Owner& owner,
                                const ConnectionOptions& conn_options,
-                               const RUdpOptions& rudp_options,
+                               const KcpOptions& kcp_options,
                                ConnectionTable::Slot& slot,
                                std::uint32_t slot_index,
                                ConnectionHandle handle)
@@ -85,8 +85,8 @@ RUdpConnection::RUdpConnection(EventLoop& loop,
     , idle_timeout_ms_(static_cast<std::uint32_t>(
           std::clamp<std::int64_t>(conn_options.idle_timeout.count(), 0, std::numeric_limits<std::uint32_t>::max())))
     , high_water_(conn_options.high_water_mark)
-    , max_message_(rudp_options.max_message_size)
-    , flush_on_send_(rudp_options.flush_on_send)
+    , max_message_(kcp_options.max_message_size)
+    , flush_on_send_(kcp_options.flush_on_send)
     , peer_len_(peer_addr != nullptr ? peer_len : 0)
     , peer_(std::move(peer))
     , handle_(handle)
@@ -95,22 +95,22 @@ RUdpConnection::RUdpConnection(EventLoop& loop,
         peer_addr_ = *peer_addr;
 }
 
-RUdpConnection::~RUdpConnection() = default;
+KcpConnection::~KcpConnection() = default;
 
-void RUdpConnection::KcpOutput(void* user, std::span<const std::byte> segment)
+void KcpConnection::KcpOutput(void* user, std::span<const std::byte> segment)
 {
-    auto* self = static_cast<RUdpConnection*>(user);
-    const std::byte hdr = rudp::DataHeader();
+    auto* self = static_cast<KcpConnection*>(user);
+    const std::byte hdr = kcp::DataHeader();
     // 发送失败（缓冲满）按丢包处理，KCP 会重传。
     (void)self->socket_.Send({&hdr, 1}, segment, self->peer_len_ != 0 ? &self->peer_addr_ : nullptr, self->peer_len_);
 }
 
-void RUdpConnection::SendControl(const rudp::Control& c) noexcept
+void KcpConnection::SendControl(const kcp::Control& c) noexcept
 {
     (void)socket_.Send({}, c.view(), peer_len_ != 0 ? &peer_addr_ : nullptr, peer_len_);
 }
 
-void RUdpConnection::Establish()
+void KcpConnection::Establish()
 {
     loop_.AssertInLoopThread();
     kcp_->Update(KcpNowMs()); // ikcp 要先 Update 过一次才会 flush
@@ -120,7 +120,7 @@ void RUdpConnection::Establish()
         loop_.RegisterIdle(slot_index_, idle_timeout_ms_);
         idle_registered_ = true;
     }
-    LOG_DEBUG("rudp connection established {} conv={} peer={}",
+    LOG_DEBUG("kcp connection established {} conv={} peer={}",
               handle_.ToString(),
               conv_,
               peer_.endpoint ? peer_.endpoint->ToString() : "-");
@@ -129,13 +129,13 @@ void RUdpConnection::Establish()
 
 // ---- 收 ----
 
-void RUdpConnection::OnPacket(const rudp::Packet& p)
+void KcpConnection::OnPacket(const kcp::Packet& p)
 {
     if (state_ == State::Disconnected)
         return;
     switch (p.type)
     {
-        case rudp::PacketType::Data:
+        case kcp::PacketType::Data:
         {
             if (kcp_->Input(p.body, KcpNowMs()) < 0)
             {
@@ -148,23 +148,23 @@ void RUdpConnection::OnPacket(const rudp::Packet& p)
             DeliverReady();
             return;
         }
-        case rudp::PacketType::Ping:
-        case rudp::PacketType::Pong:
-        case rudp::PacketType::Close:
+        case kcp::PacketType::Ping:
+        case kcp::PacketType::Pong:
+        case kcp::PacketType::Close:
             if (p.conv != conv_)
             {
                 LoopStats::Bump(loop_.stats().datagrams_dropped);
                 return;
             }
-            if (p.type == rudp::PacketType::Close)
+            if (p.type == kcp::PacketType::Close)
             {
                 CloseWith(PeerCloseReason(), 0); // 对端的 Close：不回 Close
                 return;
             }
             if (idle_timeout_ms_ != 0)
                 loop_.TouchIdle(slot_index_);
-            if (p.type == rudp::PacketType::Ping)
-                SendControl(rudp::EncodePong(conv_));
+            if (p.type == kcp::PacketType::Ping)
+                SendControl(kcp::EncodePong(conv_));
             return;
         default:
             LoopStats::Bump(loop_.stats().datagrams_dropped); // Hello / Accept / Reject 不该到这里
@@ -174,7 +174,7 @@ void RUdpConnection::OnPacket(const rudp::Packet& p)
 
 // 把 KCP 已经收齐的消息交给 handler，直到没有、暂停或连接关闭。Disconnecting 也要交付：
 // 优雅关闭期间对端的最后几条消息不能丢。
-void RUdpConnection::DeliverReady()
+void KcpConnection::DeliverReady()
 {
     // 线程本地、所有会话共用：一次只交付一条，handler 里不会再进入交付路径（ResumeRead 只置标志）。
     static thread_local std::vector<std::byte> buf;
@@ -207,18 +207,18 @@ void RUdpConnection::DeliverReady()
 
 // ---- 发 ----
 
-SendResult RUdpConnection::Send(SharedBuffer payload) { return SendImpl(payload.bytes(), false); }
+SendResult KcpConnection::Send(SharedBuffer payload) { return SendImpl(payload.bytes(), false); }
 
-SendResult RUdpConnection::Send(std::span<const std::byte> payload) { return SendImpl(payload, false); }
+SendResult KcpConnection::Send(std::span<const std::byte> payload) { return SendImpl(payload, false); }
 
-void RUdpConnection::SendFromTask(SharedBuffer payload)
+void KcpConnection::SendFromTask(SharedBuffer payload)
 {
     if (state_ != State::Connected)
         return; // 连接已标记关闭：槽回收时 pending_bytes 会清零，这里不用减
     (void)SendImpl(payload.bytes(), true);
 }
 
-SendResult RUdpConnection::SendImpl(std::span<const std::byte> payload, bool counted)
+SendResult KcpConnection::SendImpl(std::span<const std::byte> payload, bool counted)
 {
     loop_.AssertInLoopThread();
     if (state_ != State::Connected)
@@ -240,7 +240,7 @@ SendResult RUdpConnection::SendImpl(std::span<const std::byte> payload, bool cou
     std::uint32_t fragments = 0;
     if (kcp_->Send(payload, fragments) != 0)
     {
-        // max_message_size 已限在 127 段以内（RUdpOptions::Valid），走到这里是 KCP 的约束变了。
+        // max_message_size 已限在 127 段以内（KcpOptions::Valid），走到这里是 KCP 的约束变了。
         LOG_ERROR("KCP 拒绝了 {} 字节的消息，关闭连接", payload.size());
         LoopStats::Add(loop_.stats().send_closed_oversize);
         CloseWith(CloseReason::ProtocolError, 0);
@@ -271,7 +271,7 @@ SendResult RUdpConnection::SendImpl(std::span<const std::byte> payload, bool cou
 
 // 已进窗口的段数 = 累计排入 - 还在队列里的。消息的最后一段已进窗口，整条就离开了队列，把它的字节从积压里减掉。
 // KCP 只在 flush（Update / Flush）里把队列往窗口里移，所以只需在这两处之后调用；队列先进先出，释放是精确的。
-void RUdpConnection::ReleaseSent()
+void KcpConnection::ReleaseSent()
 {
     if (queued_.empty())
         return;
@@ -285,7 +285,7 @@ void RUdpConnection::ReleaseSent()
 
 // ---- 定时推进 ----
 
-bool RUdpConnection::Tick(std::uint32_t now_ms)
+bool KcpConnection::Tick(std::uint32_t now_ms)
 {
     if (state_ == State::Disconnected)
     {
@@ -307,11 +307,11 @@ bool RUdpConnection::Tick(std::uint32_t now_ms)
         }
     }
     kcp_->Update(now_ms);
-    LoopStats::Bump(loop_.stats().rudp_updates);
+    LoopStats::Bump(loop_.stats().kcp_updates);
     ReleaseSent();
     if (kcp_->Dead())
     {
-        LOG_WARN("rudp 链路判死 {} conv={}", handle_.ToString(), conv_);
+        LOG_WARN("kcp 链路判死 {} conv={}", handle_.ToString(), conv_);
         CloseWith(CloseReason::IoError, ETIMEDOUT);
         ticking_ = false;
         return false;
@@ -331,7 +331,7 @@ bool RUdpConnection::Tick(std::uint32_t now_ms)
 }
 
 // 从静止变成有事可做：告诉拥有者把我放进活跃表。已经在表里（或已关闭）就什么都不做。
-void RUdpConnection::Wake()
+void KcpConnection::Wake()
 {
     if (state_ == State::Disconnected)
         return;
@@ -344,7 +344,7 @@ void RUdpConnection::Wake()
 
 // ---- 流控与优雅关闭 ----
 
-void RUdpConnection::PauseRead()
+void KcpConnection::PauseRead()
 {
     loop_.AssertInLoopThread();
     if (state_ != State::Connected || paused_)
@@ -355,7 +355,7 @@ void RUdpConnection::PauseRead()
         loop_.SetIdlePaused(slot_index_, true);
 }
 
-void RUdpConnection::ResumeRead()
+void KcpConnection::ResumeRead()
 {
     loop_.AssertInLoopThread();
     if (!paused_)
@@ -370,7 +370,7 @@ void RUdpConnection::ResumeRead()
         loop_.SetIdlePaused(slot_index_, false);
 }
 
-void RUdpConnection::CloseGracefully(std::chrono::milliseconds timeout)
+void KcpConnection::CloseGracefully(std::chrono::milliseconds timeout)
 {
     loop_.AssertInLoopThread();
     if (state_ != State::Connected)
@@ -393,9 +393,9 @@ void RUdpConnection::CloseGracefully(std::chrono::milliseconds timeout)
 
 // ---- 关闭：标记 → 本轮分发之后回调 OnClosed → 销毁 ----
 
-void RUdpConnection::Close() { CloseWith(CloseReason::LocalClose, 0); }
+void KcpConnection::Close() { CloseWith(CloseReason::LocalClose, 0); }
 
-void RUdpConnection::CloseWith(CloseReason reason, int sys_errno)
+void KcpConnection::CloseWith(CloseReason reason, int sys_errno)
 {
     if (state_ == State::Disconnected)
         return;
@@ -422,21 +422,21 @@ void RUdpConnection::CloseWith(CloseReason reason, int sys_errno)
     // 对端发来的 Close 引起的关闭不回；链路判死时对端大概率已经不可达，也不发。
     if (reason != CloseReason::PeerClosed && reason != CloseReason::IoError)
     {
-        const rudp::Control c = rudp::EncodeClose(conv_, static_cast<std::uint8_t>(reason));
+        const kcp::Control c = kcp::EncodeClose(conv_, static_cast<std::uint8_t>(reason));
         for (int i = 0; i < kCloseRepeat; ++i)
             SendControl(c);
     }
     loop_.QueueClose(slot_index_);
 }
 
-void RUdpConnection::NotifyClosed()
+void KcpConnection::NotifyClosed()
 {
     owner_.OnConnectionDetached(*this); // 先摘表：OnClosed 里拥有者就看不到这个会话了
     if (!notified_connected_)
         return;
     LoopStats::Bump(loop_.stats().closed[static_cast<std::size_t>(close_reason_)]);
     LOG_DEBUG(
-        "rudp connection closed {} reason={} errno={}", handle_.ToString(), ToString(close_reason_), close_errno_);
+        "kcp connection closed {} reason={} errno={}", handle_.ToString(), ToString(close_reason_), close_errno_);
     handler_.OnClosed(*this, close_reason_, close_errno_);
 }
 

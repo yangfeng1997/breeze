@@ -13,20 +13,20 @@
 // raw 与 muduo 把收到的字节原样写回；breeze 先分帧、再把 payload 拷成 SharedBuffer 发回——这是框架多出来的真实成本，
 // 所以对比里 breeze 比 raw / muduo 多做了分帧与一次拷贝。
 //
-// UDP（--transport udp，rudp 的基线）：客户端是同一个闭环 ping-pong，payload 不带 4 字节长度（UDP 自带边界）：
+// UDP（--transport udp，kcp 的基线）：客户端是同一个闭环 ping-pong，payload 不带 4 字节长度（UDP 自带边界）：
 //   raw-udp       裸 UDP 回显：一个 socket、recvmmsg 批量收、sendto 回。没有会话、没有可靠性，是 UDP 的上限
-//   rudp          本库 RUdpServer（1 个 IO 线程，echo 用视图版 Send），flush_on_send = true：每条回复立刻发出，
+//   kcp          本库 KcpServer（1 个 IO 线程，echo 用视图版 Send），flush_on_send = true：每条回复立刻发出，
 //                 低延迟配置，闭环 ping-pong 的合理选择
-//   rudp-batched  同 rudp，但用默认的批量配置（flush_on_send = false，回复等下一次 10ms 的 KCP 定时器才发）：
+//   kcp-batched  同 kcp，但用默认的批量配置（flush_on_send = false，回复等下一次 10ms 的 KCP 定时器才发）：
 //                 闭环 ping-pong 下每条连接被钳在 ~100 msg/s，只在连接多时才有吞吐，
 //                 留作"默认配置不适合这种负载"的参照
-//   rudp-mainloop 同 rudp，但像 breeze-mainloop 一样经 App::Run 主循环 + NetModule（udp://）：IO 线程把事件回投主循环，
-//                 业务在主循环线程上经 ConnectionHandle::Send 回显。与 rudp 的差就是 MainLoopExecutor 的代价
+//   kcp-mainloop 同 kcp，但像 breeze-mainloop 一样经 App::Run 主循环 + NetModule（udp://）：IO 线程把事件回投主循环，
+//                 业务在主循环线程上经 ConnectionHandle::Send 回显。与 kcp 的差就是 MainLoopExecutor 的代价
 //   压测客户端：raw-udp 的每条连接是一个 connect 过的 UDP socket；
-//   rudp 的每条连接多一个 KcpSession（握手用服务端签发的票据），每条消息 Update + Send + Flush 立刻发出。
+//   kcp 的每条连接多一个 KcpSession（握手用服务端签发的票据），每条消息 Update + Send + Flush 立刻发出。
 //   不显式 bind：本机内核上 bind(端口 0) 每次约 10ms 且随数量线性变慢，只 connect 让内核自动绑定则是瞬时的
 //   （临时端口范围约 28k，够 10k 连接）。丢包（回环上只在服务端接收缓冲溢出时才会）
-//   靠 100ms 无回包后重发（raw-udp）/ 驱动 KCP 重传（rudp）兜底。
+//   靠 100ms 无回包后重发（raw-udp）/ 驱动 KCP 重传（kcp）兜底。
 // TLS / WebSocket / wss（--transport tls|ws|wss，只支持 --impl breeze）：服务端是 production 的 StreamListener（1 个 IO
 // 线程）
 // + TLS 层 / WebSocket codec；客户端是本库的 StreamDialer（每条连接一个，回包在 IO 线程里直接发下一条）。
@@ -40,7 +40,7 @@
 // tcp|uds|tls|ws|wss
 // --size 64 --conns 64
 //                 [--duration 3] [--warmup 1] [--client-threads 4] [--server-cpu 2] [--client-cpus 4,6,8,10]
-//                 [--mainloop-cpu 12]   breeze-mainloop / rudp-mainloop 的主循环线程绑哪个核（IO 线程用 --server-cpu）
+//                 [--mainloop-cpu 12]   breeze-mainloop / kcp-mainloop 的主循环线程绑哪个核（IO 线程用 --server-cpu）
 //                 [--active K]          共 --conns 条连接，只让其中 K 条 ping-pong，其余连上后空闲
 //                 [--delay-ms D]        UDP：压测客户端给收和发各加 D 毫秒延迟（往返 2D），模拟有 RTT 的网络。
 //                                       本机没有 netem 的权限，只能在客户端里排队；闭环下负载由往返时间决定，
@@ -53,8 +53,8 @@
 //                 [--storm N]           重连风暴：N 个客户端线程不停 connect → RST 断开，量每次 accept 的服务端 CPU 与
 //                                       跨 loop 投递闭包的分配占比（--io-threads 是服务端 loop 数，默认 4）
 //                 [--fanout K]          breeze-mainloop：主循环对同一连接连续 Send K 条回复（量批内合并）
-//                 [--reuse-port true|false]       rudp 服务端的 SO_REUSEPORT，默认 false
-//                 [--io-threads N]                rudp 的 group 大小（默认 1）；storm 模式默认 4
+//                 [--reuse-port true|false]       kcp 服务端的 SO_REUSEPORT，默认 false
+//                 [--io-threads N]                kcp 的 group 大小（默认 1）；storm 模式默认 4
 
 #include <poll.h>
 #include <sched.h>
@@ -86,9 +86,9 @@
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/event_loop_thread.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/rudp/internal/kcp_session.h"
-#include "base/net/rudp/rudp_protocol.h"
-#include "base/net/rudp/rudp_server.h"
+#include "base/net/kcp/internal/kcp_session.h"
+#include "base/net/kcp/kcp_protocol.h"
+#include "base/net/kcp/kcp_server.h"
 #include "base/net/socket/socket_address.h"
 #include "base/net/stream/internal/stream_socket.h"
 #include "base/net/stream/internal/stream_dialer.h"
@@ -160,7 +160,7 @@ struct BenchOptions
     int active = 0;   // > 0：只让这么多条连接 ping-pong，其余连上之后空闲（测「会话多」对活跃连接的影响）
     double rate = 0;  // > 0：每条连接每秒发这么多条（定速负载）；0 = 闭环全速
     bool reuse_port = false;
-    int io_threads = 1; // rudp：group 大小；reuse_port 关闭时只在一个 loop 收包
+    int io_threads = 1; // kcp：group 大小；reuse_port 关闭时只在一个 loop 收包
     std::vector<int> client_cpus;
 };
 
@@ -269,11 +269,11 @@ public:
     virtual std::uint64_t Iterations() { return 0; }
     // 除 IO 线程之外还有第二个服务端线程（主循环）的实现返回它，否则 0：同样读它的 CPU 时间，看瓶颈在哪一个。
     virtual pthread_t ExtraThread() { return 0; }
-    // rudp 的服务端要凭票据握手：签发 n 张；其它实现返回空。
-    virtual std::vector<RUdpTicket> IssueTickets(int /*n*/) { return {}; }
+    // kcp 的服务端要凭票据握手：签发 n 张；其它实现返回空。
+    virtual std::vector<KcpTicket> IssueTickets(int /*n*/) { return {}; }
     // 服务端 loop 迄今为止单轮（分发事件 + 任务 + 定时器 + 回收）最长的耗时（微秒）；没有这个概念的实现返回 0。
     virtual double MaxLoopLagUs() { return 0; }
-    // 服务端 loop 迄今收到的字节数（rudp 的 UdpSocket 统计）；没有这个统计的实现返回 0。
+    // 服务端 loop 迄今收到的字节数（kcp 的 UdpSocket 统计）；没有这个统计的实现返回 0。
     virtual std::uint64_t BytesIn() { return 0; }
 };
 
@@ -659,17 +659,17 @@ class MainLoopServer final : public EchoServer
         BizModule(App& a,
                   EchoBiz& biz,
                   const Endpoint& listen,
-                  bool rudp,
+                  bool kcp,
                   std::string scheme,
                   std::promise<Endpoint>& ready,
-                  RUdpServer*& rudp_out)
+                  KcpServer*& kcp_out)
             : Module(a)
             , biz_(biz)
             , listen_(listen)
-            , rudp_(rudp)
+            , kcp_(kcp)
             , scheme_(std::move(scheme))
             , ready_(ready)
-            , rudp_out_(rudp_out)
+            , kcp_out_(kcp_out)
         {
         }
         std::string_view Name() const override { return "biz"; }
@@ -677,19 +677,19 @@ class MainLoopServer final : public EchoServer
         std::expected<void, Error> Init() override
         {
             auto* net = app().GetModule<NetModule>("net");
-            if (rudp_)
+            if (kcp_)
             {
                 // 10 万会话时要一次签发 10 万张票据，超过默认的待用票据上限（65536）
-                RUdpServerOptions so;
+                KcpServerOptions so;
                 so.connection = net->options().connection;
-                so.rudp = net->options().rudp;
+                so.kcp = net->options().kcp;
                 so.reuse_port = net->options().rudp_reuse_port;
                 so.max_pending_tickets = 1u << 18;
-                auto s = net->AddRUdpServer(*RUdpEndpoint::From(listen_), biz_, std::move(so));
+                auto s = net->AddKcpServer(*KcpEndpoint::From(listen_), biz_, std::move(so));
                 if (!s)
                     return std::unexpected(s.error());
                 server_ = *s;
-                rudp_out_ = *s; // Start 里的 set_value 把它发布给压测线程
+                kcp_out_ = *s; // Start 里的 set_value 把它发布给压测线程
                 return {};
             }
             // tls / ws / wss：把 tcp:// 换成对应的 scheme（NetModule 按 net.tls 的证书建上下文）；ws / wss
@@ -713,24 +713,24 @@ class MainLoopServer final : public EchoServer
     private:
         EchoBiz& biz_;
         Endpoint listen_;
-        bool rudp_;
+        bool kcp_;
         std::string scheme_;
         LengthPrefixCodecFactory factory_{1024 * 1024};
         std::promise<Endpoint>& ready_;
-        RUdpServer*& rudp_out_;
+        KcpServer*& kcp_out_;
         IServer* server_ = nullptr;
     };
 
 public:
-    // rudp = true：udp:// 端点（rudp 服务端，flush_on_send），业务照样在主循环线程上回显。
+    // kcp = true：udp:// 端点（kcp 服务端，flush_on_send），业务照样在主循环线程上回显。
     // scheme：tcp（端点原样用）| tls | ws | wss（tcp 端点换 scheme；证书写到临时目录，经 net.tls 的路径交给
     // NetModule）。
-    MainLoopServer(const BenchOptions& options, bool rudp, std::string scheme = "tcp")
+    MainLoopServer(const BenchOptions& options, bool kcp, std::string scheme = "tcp")
         : mainloop_cpu_(options.mainloop_cpu)
-        , rudp_(rudp)
+        , kcp_(kcp)
         , scheme_(std::move(scheme))
         , reuse_port_(options.reuse_port)
-        , io_threads_(rudp ? options.io_threads : 1)
+        , io_threads_(kcp ? options.io_threads : 1)
     {
     }
 
@@ -741,7 +741,7 @@ public:
         no.io_threads = io_threads_ > 1 ? static_cast<std::uint32_t>(io_threads_) : 0;
         no.max_connections_per_loop = g_table_slots;
         no.rudp_reuse_port = reuse_port_;
-        no.rudp.flush_on_send = true; // 只对 udp:// 生效，与 rudp 一样用低延迟配置
+        no.kcp.flush_on_send = true; // 只对 udp:// 生效，与 kcp 一样用低延迟配置
 #if !defined(BREEZE_BENCH_NO_TLS)
         if (scheme_ == "tls" || scheme_ == "wss")
         {
@@ -770,7 +770,7 @@ public:
             });
         std::promise<Endpoint> ready;
         app_->RegisterModule([&](App& a)
-                             { return std::make_unique<BizModule>(a, biz_, ep, rudp_, scheme_, ready, rudp_server_); });
+                             { return std::make_unique<BizModule>(a, biz_, ep, kcp_, scheme_, ready, kcp_server_); });
         auto bound = ready.get_future();
         thread_ = std::thread(
             [this]
@@ -802,13 +802,13 @@ public:
     pthread_t ExtraThread() override { return thread_.native_handle(); }
     std::uint64_t Connections() override { return net_->GetStats().connections; }
     std::uint64_t Iterations() override { return LoopIterations(IoLoops()); }
-    std::vector<RUdpTicket> IssueTickets(int n) override
+    std::vector<KcpTicket> IssueTickets(int n) override
     {
-        REQUIRE(rudp_ && rudp_server_ != nullptr);
-        std::vector<RUdpTicket> out;
+        REQUIRE(kcp_ && kcp_server_ != nullptr);
+        std::vector<KcpTicket> out;
         for (int i = 0; i < n; ++i)
         {
-            const auto t = rudp_server_->IssueTicket(std::chrono::minutes(10));
+            const auto t = kcp_server_->IssueTicket(std::chrono::minutes(10));
             REQUIRE(t.has_value());
             out.push_back(*t);
         }
@@ -825,12 +825,12 @@ private:
     }
 
     int mainloop_cpu_;
-    bool rudp_;
+    bool kcp_;
     std::string scheme_;
     bool reuse_port_;
     int io_threads_;
     std::string cert_dir_; // tls / wss：证书临时目录（进程退出前由 Stop 清理）
-    RUdpServer* rudp_server_ = nullptr;
+    KcpServer* kcp_server_ = nullptr;
     EchoBiz biz_;
     std::unique_ptr<App> app_;
     NetModule* net_ = nullptr;
@@ -978,17 +978,17 @@ private:
     std::thread thread_;
 };
 
-// 本库 rudp：1 个 IO 线程的 EventLoopGroup + RUdpServer，回调里用视图版 Send 回显（与 breeze 的 TCP 同一个写法）。
-class RUdpEchoHandler final : public IConnectionHandler
+// 本库 kcp：1 个 IO 线程的 EventLoopGroup + KcpServer，回调里用视图版 Send 回显（与 breeze 的 TCP 同一个写法）。
+class KcpEchoHandler final : public IConnectionHandler
 {
 public:
     void OnMessage(IConnection& c, std::span<const std::byte> payload) noexcept override { (void)c.Send(payload); }
 };
 
-class RUdpBenchServer final : public EchoServer
+class KcpBenchServer final : public EchoServer
 {
 public:
-    RUdpBenchServer(bool flush_on_send, const BenchOptions& options)
+    KcpBenchServer(bool flush_on_send, const BenchOptions& options)
         : flush_on_send_(flush_on_send)
         , reuse_port_(options.reuse_port)
         , io_threads_(options.io_threads)
@@ -1000,18 +1000,18 @@ public:
         group_ = std::make_unique<EventLoopGroup>(
             EventLoopGroupOptions{static_cast<std::uint32_t>(io_threads_), g_table_slots});
         REQUIRE(group_->Start() == 0);
-        RUdpServerOptions so;
+        KcpServerOptions so;
         so.reuse_port = reuse_port_;
-        so.rudp.flush_on_send = flush_on_send_;
+        so.kcp.flush_on_send = flush_on_send_;
         so.max_pending_tickets = 1u << 18; // 10 万会话时要一次签发 10 万张票据，超过默认的 65536
-        server_ = std::make_unique<RUdpServer>(group_->LoopAt(0), *RUdpEndpoint::From(ep), std::move(so), handler_, group_.get());
+        server_ = std::make_unique<KcpServer>(group_->LoopAt(0), *KcpEndpoint::From(ep), std::move(so), handler_, group_.get());
         REQUIRE(server_->Start() == 0);
         io_threads_native_ = PinLoops(GroupLoops(*group_), cpu);
         return server_->endpoint();
     }
     void Stop() override
     {
-        // 压测客户端已经全部关闭，但服务端会话还在（rudp 没有 TCP 的 RST）：强关再销毁。
+        // 压测客户端已经全部关闭，但服务端会话还在（kcp 没有 TCP 的 RST）：强关再销毁。
         group_->Shutdown(std::chrono::milliseconds::zero());
         server_.reset();
         group_.reset();
@@ -1026,9 +1026,9 @@ public:
         return static_cast<double>(
             std::chrono::duration_cast<std::chrono::microseconds>(group_->GetStats().max_loop_lag).count());
     }
-    std::vector<RUdpTicket> IssueTickets(int n) override
+    std::vector<KcpTicket> IssueTickets(int n) override
     {
-        std::vector<RUdpTicket> out;
+        std::vector<KcpTicket> out;
         for (int i = 0; i < n; ++i)
         {
             const auto t = server_->IssueTicket(std::chrono::minutes(10));
@@ -1042,9 +1042,9 @@ private:
     bool flush_on_send_;
     bool reuse_port_;
     int io_threads_;
-    RUdpEchoHandler handler_;
+    KcpEchoHandler handler_;
     std::unique_ptr<EventLoopGroup> group_;
-    std::unique_ptr<RUdpServer> server_;
+    std::unique_ptr<KcpServer> server_;
     std::vector<pthread_t> io_threads_native_;
 };
 
@@ -1075,10 +1075,10 @@ std::unique_ptr<EchoServer> MakeServer(const BenchOptions& options)
     }
     if (impl == "raw-udp")
         return std::make_unique<RawUdpServer>();
-    if (impl == "rudp")
-        return std::make_unique<RUdpBenchServer>(true, options);
-    if (impl == "rudp-batched")
-        return std::make_unique<RUdpBenchServer>(false, options);
+    if (impl == "kcp")
+        return std::make_unique<KcpBenchServer>(true, options);
+    if (impl == "kcp-batched")
+        return std::make_unique<KcpBenchServer>(false, options);
     if (impl == "breeze")
         return std::make_unique<BreezeServer>(std::make_unique<BenchHandler>());
     if (impl == "breeze-copy")
@@ -1087,7 +1087,7 @@ std::unique_ptr<EchoServer> MakeServer(const BenchOptions& options)
         return std::make_unique<BreezeServer>(std::make_unique<FixedReplyHandler>(options.size));
     if (impl == "breeze-mainloop")
         return std::make_unique<MainLoopServer>(options, false);
-    if (impl == "rudp-mainloop")
+    if (impl == "kcp-mainloop")
         return std::make_unique<MainLoopServer>(options, true);
 #ifdef BREEZE_BENCH_MUDUO
     if (impl == "muduo")
@@ -1520,7 +1520,7 @@ public:
               const std::vector<std::byte>& payload,
               int cpu,
               bool kcp,
-              std::vector<RUdpTicket> tickets,
+              std::vector<KcpTicket> tickets,
               int delay_ms = 0)
         : ep_(ep)
         , nconns_(conns)
@@ -1674,7 +1674,7 @@ private:
     static void Output(void* user, std::span<const std::byte> seg)
     {
         auto* c = static_cast<Conn*>(user);
-        const std::byte hdr = rudp::DataHeader();
+        const std::byte hdr = kcp::DataHeader();
         if (c->owner->delay_.count() > 0)
         {
             std::vector<std::byte> d;
@@ -1691,12 +1691,12 @@ private:
         (void)::sendmsg(c->fd.get(), &mh, MSG_NOSIGNAL);
     }
 
-    void Handshake(Conn& c, const RUdpTicket& t)
+    void Handshake(Conn& c, const KcpTicket& t)
     {
         bool ok = false;
         for (int attempt = 0; attempt < 20 && !ok; ++attempt)
         {
-            const rudp::Control hello = rudp::EncodeHello(t.conv, t.token);
+            const kcp::Control hello = kcp::EncodeHello(t.conv, t.token);
             (void)::send(c.fd.get(), hello.bytes.data(), hello.size, MSG_NOSIGNAL);
             pollfd p{c.fd.get(), POLLIN, 0};
             if (::poll(&p, 1, 500) <= 0)
@@ -1705,11 +1705,11 @@ private:
             const ssize_t n = ::recv(c.fd.get(), buf, sizeof(buf), MSG_DONTWAIT);
             if (n <= 0)
                 continue;
-            const auto pk = rudp::Parse({buf, static_cast<std::size_t>(n)});
-            ok = pk && pk->type == rudp::PacketType::Accept && pk->conv == t.conv;
+            const auto pk = kcp::Parse({buf, static_cast<std::size_t>(n)});
+            ok = pk && pk->type == kcp::PacketType::Accept && pk->conv == t.conv;
         }
         REQUIRE(ok);
-        c.kcp = KcpSession::Create(t.conv, RUdpOptions{}, &UdpWorker::Output, &c);
+        c.kcp = KcpSession::Create(t.conv, KcpOptions{}, &UdpWorker::Output, &c);
         REQUIRE(c.kcp != nullptr);
         c.kcp->Update(KcpNowMs());
     }
@@ -1800,8 +1800,8 @@ private:
             Complete(c, data, measuring);
             return;
         }
-        const auto pk = rudp::Parse(data);
-        if (!pk || pk->type != rudp::PacketType::Data)
+        const auto pk = kcp::Parse(data);
+        if (!pk || pk->type != kcp::PacketType::Data)
             return;
         if (c.kcp->Input(pk->body, KcpNowMs()) < 0)
             return;
@@ -1818,7 +1818,7 @@ private:
     const std::vector<std::byte>& payload_;
     int cpu_;
     bool kcp_;
-    std::vector<RUdpTicket> tickets_;
+    std::vector<KcpTicket> tickets_;
     std::chrono::milliseconds delay_;
     std::chrono::milliseconds retry_after_;
     std::deque<Delayed> rx_, tx_;
@@ -1942,10 +1942,10 @@ long RssKb()
 
 // 内存探测：服务端起来之后记一次 RSS，建 N 条空闲连接（只握手 / 连上，不发数据），等服务端都登记完再记一次，
 // 差值 / N 就是每条连接在服务端进程里占的内存。客户端侧只有 fd（内核对象不计入用户 RSS）。
-// rudp 的会话含 KcpSession：ikcp_setmtu 按 (mtu + 24) × 3 分配一块收发缓冲，这是大头。
+// kcp 的会话含 KcpSession：ikcp_setmtu 按 (mtu + 24) × 3 分配一块收发缓冲，这是大头。
 int MemProbe(const BenchOptions& o, const Endpoint& ep, EchoServer& server, bool kcp)
 {
-    std::vector<RUdpTicket> tickets;
+    std::vector<KcpTicket> tickets;
     if (kcp)
         tickets = server.IssueTickets(o.mem_probe);
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -1960,19 +1960,19 @@ int MemProbe(const BenchOptions& o, const Endpoint& ep, EchoServer& server, bool
             REQUIRE(sock::Connect(fd.get(), ep) == 0);
             if (kcp)
             {
-                const RUdpTicket& t = tickets[static_cast<std::size_t>(i)];
+                const KcpTicket& t = tickets[static_cast<std::size_t>(i)];
                 bool ok = false;
                 for (int attempt = 0; attempt < 20 && !ok; ++attempt)
                 {
-                    const rudp::Control hello = rudp::EncodeHello(t.conv, t.token);
+                    const kcp::Control hello = kcp::EncodeHello(t.conv, t.token);
                     (void)::send(fd.get(), hello.bytes.data(), hello.size, MSG_NOSIGNAL);
                     pollfd p{fd.get(), POLLIN, 0};
                     if (::poll(&p, 1, 500) <= 0)
                         continue;
                     std::byte buf[64];
                     const ssize_t n = ::recv(fd.get(), buf, sizeof(buf), MSG_DONTWAIT);
-                    const auto pk = n > 0 ? rudp::Parse({buf, static_cast<std::size_t>(n)}) : std::nullopt;
-                    ok = pk && pk->type == rudp::PacketType::Accept;
+                    const auto pk = n > 0 ? kcp::Parse({buf, static_cast<std::size_t>(n)}) : std::nullopt;
+                    ok = pk && pk->type == kcp::PacketType::Accept;
                 }
                 REQUIRE(ok);
             }
@@ -1994,7 +1994,7 @@ int MemProbe(const BenchOptions& o, const Endpoint& ep, EchoServer& server, bool
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1000)); // 服务端 accept / 登记完
     const long after = RssKb();
-    // 这些连接空闲着：服务端 IO 线程这 3 秒里还要用多少 CPU（rudp 每 10ms 一拍的定时器要走遍所有会话）
+    // 这些连接空闲着：服务端 IO 线程这 3 秒里还要用多少 CPU（kcp 每 10ms 一拍的定时器要走遍所有会话）
     const double cpu0 = ServerCpuSeconds(server);
     std::this_thread::sleep_for(std::chrono::seconds(3));
     const double idle_cpu = (ServerCpuSeconds(server) - cpu0) / 3.0 * 100.0;
@@ -2217,7 +2217,7 @@ int main(int argc, char** argv)
     // TCP 监听 0.0.0.0，压测线程分别连 127.0.0.1..4：同一源地址连同一 (目的IP, 目的端口) 的连接数受临时端口范围限制
     // （本机 ip_local_port_range 只有约 4000 个），目的 IP 不同则四元组不同，才能凑够上万条连接。
     std::optional<Endpoint> listen_ep;
-    const bool kcp_impl = o.impl == "rudp" || o.impl == "rudp-batched" || o.impl == "rudp-mainloop";
+    const bool kcp_impl = o.impl == "kcp" || o.impl == "kcp-batched" || o.impl == "kcp-mainloop";
     const bool udp_impl = o.impl == "raw-udp" || kcp_impl;
     const bool secure = o.transport == "tls" || o.transport == "ws" || o.transport == "wss";
     if (o.transport == "tcp" || secure)
@@ -2226,12 +2226,12 @@ int main(int argc, char** argv)
         listen_ep = Endpoint::Unix("/tmp/breeze_bench_" + std::to_string(::getpid()) + ".sock");
     else if (o.transport == "udp")
         listen_ep =
-            Endpoint::Udp("127.0.0.1", 0); // 绑具体地址：rudp 用通配地址在多网卡上回包的源地址不对（见设计 §4.14）
+            Endpoint::Udp("127.0.0.1", 0); // 绑具体地址：kcp 用通配地址在多网卡上回包的源地址不对（见设计 §4.14）
     else
         Die("--transport 只能是 tcp、uds、udp、tls、ws 或 wss");
     REQUIRE(listen_ep.has_value());
     if (udp_impl != (o.transport == "udp"))
-        Die("raw-udp / rudp / rudp-batched / rudp-mainloop 只能配 --transport udp，反之亦然");
+        Die("raw-udp / kcp / kcp-batched / kcp-mainloop 只能配 --transport udp，反之亦然");
 #if defined(BREEZE_BENCH_NO_TLS)
     if (secure)
         Die("这个构建没有 TLS（BREEZE_BUILD_NET_TLS=OFF），--transport tls / ws / wss 不可用");
@@ -2244,9 +2244,9 @@ int main(int argc, char** argv)
             "TestIdleServerLayerMemory（实测约 3171 字节）");
 
     if (o.reuse_port && (!kcp_impl || g_storm_threads > 0))
-        Die("--reuse-port true 只用于 rudp / rudp-batched / rudp-mainloop 的 UDP 服务端");
+        Die("--reuse-port true 只用于 kcp / kcp-batched / kcp-mainloop 的 UDP 服务端");
     if (g_storm_threads == 0 && !kcp_impl && o.io_threads != 1)
-        Die("多 IO 线程只用于 rudp 服务端或 --storm；其它回显基线保持单线程");
+        Die("多 IO 线程只用于 kcp 服务端或 --storm；其它回显基线保持单线程");
     if (g_storm_threads > 0)
         return Storm(o);
     if (g_fanout < 1 || g_fanout > 32)
@@ -2260,7 +2260,7 @@ int main(int argc, char** argv)
     const std::size_t server_io_threads = server->ServerThreads().size();
     if (o.mem_probe > 0)
         return MemProbe(o, ep, *server, kcp_impl);
-    std::vector<RUdpTicket> tickets;
+    std::vector<KcpTicket> tickets;
     if (kcp_impl)
         tickets = server->IssueTickets(o.conns);
 
@@ -2299,7 +2299,7 @@ int main(int argc, char** argv)
         if (o.transport == "udp")
         {
             // 票据按线程切片
-            std::vector<RUdpTicket> mine;
+            std::vector<KcpTicket> mine;
             if (kcp_impl)
                 mine.assign(tickets.begin() + begin, tickets.begin() + begin + share);
             workers.push_back(

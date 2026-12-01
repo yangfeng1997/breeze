@@ -1,4 +1,4 @@
-#include "base/net/rudp/internal/udp_socket.h"
+#include "base/net/kcp/internal/udp_socket.h"
 
 #include <sys/uio.h>
 
@@ -21,7 +21,7 @@ namespace
 constexpr unsigned kBatch = 16;
 constexpr int kMaxBatchesPerEvent = 4;
 // 多留 1 字节：收到 kMaxMtu + 1 就说明对端的数据报比我们允许的大，丢掉。
-constexpr std::size_t kSlot = rudp::kMaxMtu + 1;
+constexpr std::size_t kSlot = kcp::kMaxMtu + 1;
 
 void SetBuffer(int fd, int opt, std::uint32_t bytes)
 {
@@ -62,7 +62,7 @@ int ConnectTo(int fd, const Endpoint& ep)
 
 int UdpSocket::OpenServer(EventLoop& loop,
                           const Endpoint& local,
-                          const RUdpOptions& options,
+                          const KcpOptions& options,
                           IDatagramHandler& handler,
                           std::unique_ptr<UdpSocket>& out,
                           bool reuse_port)
@@ -72,7 +72,7 @@ int UdpSocket::OpenServer(EventLoop& loop,
 
 int UdpSocket::PrepareServer(EventLoop& loop,
                              const Endpoint& local,
-                             const RUdpOptions& options,
+                             const KcpOptions& options,
                              IDatagramHandler& handler,
                              std::unique_ptr<UdpSocket>& out,
                              bool reuse_port)
@@ -82,7 +82,7 @@ int UdpSocket::PrepareServer(EventLoop& loop,
 
 int UdpSocket::OpenClient(EventLoop& loop,
                           const Endpoint& peer,
-                          const RUdpOptions& options,
+                          const KcpOptions& options,
                           IDatagramHandler& handler,
                           std::unique_ptr<UdpSocket>& out)
 {
@@ -93,7 +93,7 @@ int UdpSocket::Open(EventLoop& loop,
                     const Endpoint& ep,
                     bool server,
                     bool attach,
-                    const RUdpOptions& options,
+                    const KcpOptions& options,
                     IDatagramHandler& handler,
                     std::unique_ptr<UdpSocket>& out,
                     bool reuse_port)

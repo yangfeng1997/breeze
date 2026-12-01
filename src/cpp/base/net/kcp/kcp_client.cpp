@@ -1,4 +1,4 @@
-#include "base/net/rudp/rudp_client.h"
+#include "base/net/kcp/kcp_client.h"
 
 #include <cerrno>
 #include <thread>
@@ -9,8 +9,8 @@
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/stream/internal/loop_source.h"
-#include "base/net/rudp/internal/rudp_connection.h"
-#include "base/net/rudp/internal/udp_socket.h"
+#include "base/net/kcp/internal/kcp_connection.h"
+#include "base/net/kcp/internal/udp_socket.h"
 
 namespace breeze
 {
@@ -21,29 +21,29 @@ namespace
 // Reject 的原因映射成 errno，给 on_connect_failed。
 int ErrnoFor(std::uint8_t reason) noexcept
 {
-    switch (static_cast<rudp::RejectReason>(reason))
+    switch (static_cast<kcp::RejectReason>(reason))
     {
-        case rudp::RejectReason::Ticket:
+        case kcp::RejectReason::Ticket:
             return EACCES;
-        case rudp::RejectReason::Busy:
+        case kcp::RejectReason::Busy:
             return EBUSY;
-        case rudp::RejectReason::Filtered:
+        case kcp::RejectReason::Filtered:
             return EPERM;
-        case rudp::RejectReason::Version:
+        case kcp::RejectReason::Version:
             return EPROTO;
-        case rudp::RejectReason::Stopping:
+        case kcp::RejectReason::Stopping:
             return ESHUTDOWN;
     }
     return ECONNREFUSED; // 不认识的原因码
 }
 
-static_assert(std::is_same_v<decltype(RUdpTicket::token), rudp::Token>);
+static_assert(std::is_same_v<decltype(KcpTicket::token), kcp::Token>);
 
 } // namespace
 
 // 状态：Idle → Handshaking → Connected → Closing → Idle。Closing 是 Stop 关掉了连接、但它的 OnClosed 还没回调的间隙：
 // 这期间 Start 要等 OnClosed 之后再开始，否则旧连接的收尾会拆掉新连接的 socket 与定时器。
-struct RUdpClient::Impl final : IDatagramHandler, RUdpConnection::Owner, IConnectionHandler
+struct KcpClient::Impl final : IDatagramHandler, KcpConnection::Owner, IConnectionHandler
 {
     enum class State : std::uint8_t
     {
@@ -53,7 +53,7 @@ struct RUdpClient::Impl final : IDatagramHandler, RUdpConnection::Owner, IConnec
         Closing,
     };
 
-    Impl(LoopSource s, Endpoint ep, RUdpClientOptions o, IConnectionHandler& h, std::atomic<std::uint64_t>& hd)
+    Impl(LoopSource s, Endpoint ep, KcpClientOptions o, IConnectionHandler& h, std::atomic<std::uint64_t>& hd)
         : src(s)
         , server(std::move(ep))
         , options(std::move(o))
@@ -65,20 +65,20 @@ struct RUdpClient::Impl final : IDatagramHandler, RUdpConnection::Owner, IConnec
 
     LoopSource src;
     Endpoint server;
-    RUdpClientOptions options;
+    KcpClientOptions options;
     IConnectionHandler& handler;
     std::atomic<std::uint64_t>& handle;
 
     std::mutex ticket_mu; // SetTicket（任意线程）与 Start（读）
-    RUdpTicket ticket;
+    KcpTicket ticket;
 
     EventLoop* loop = nullptr; // 第一次 Start 时选定，此后固定
 
     // 以下只在 loop 线程访问。
     State state = State::Idle;
     std::unique_ptr<UdpSocket> socket; // 关闭后对象留着（可能就在它的 OnDatagram 里），下次 Start 时才销毁
-    RUdpConnection* conn = nullptr;
-    RUdpTicket active; // 本次握手用的
+    KcpConnection* conn = nullptr;
+    KcpTicket active; // 本次握手用的
     int last_error = 0;
     EventLoop::TimerId hello_timer = 0;
     EventLoop::TimerId deadline_timer = 0;
@@ -87,11 +87,11 @@ struct RUdpClient::Impl final : IDatagramHandler, RUdpConnection::Owner, IConnec
     EventLoop::HookId hook = 0;
     bool shutting_down = false; // 停机或析构：不再开始新的握手
     bool restart_pending = false;
-    RUdpTicket restart_ticket;
+    KcpTicket restart_ticket;
     // 连接建立到它的 OnClosed 回调完成：析构要等它变回 false（回调里还在用 Impl）。
     std::atomic<bool> awaiting_closed{false};
 
-    void StartOnLoop(const RUdpTicket& t);
+    void StartOnLoop(const KcpTicket& t);
     void StopOnLoop();
     void FailHandshake(int err);
     void CancelHandshakeTimers();
@@ -111,14 +111,14 @@ struct RUdpClient::Impl final : IDatagramHandler, RUdpConnection::Owner, IConnec
         if (state == State::Handshaking)
             last_error = err; // 握手期间记下来，超时时报告；连通之后的 ICMP 错误不关会话
     }
-    // RUdpConnection::Owner
-    void OnConnectionDetached(RUdpConnection& c) noexcept override
+    // KcpConnection::Owner
+    void OnConnectionDetached(KcpConnection& c) noexcept override
     {
         if (conn == &c)
             conn = nullptr; // Tick / 心跳不再碰它
     }
     // 客户端只有一条会话，定时器一直在跑，不需要活跃表。
-    void OnConnectionWake(RUdpConnection&) noexcept override {}
+    void OnConnectionWake(KcpConnection&) noexcept override {}
     // IConnectionHandler：转发给业务，OnClosed 时先收尾
     void OnConnected(IConnection& c) noexcept override { handler.OnConnected(c); }
     void OnMessage(IConnection& c, std::span<const std::byte> payload) noexcept override
@@ -130,7 +130,7 @@ struct RUdpClient::Impl final : IDatagramHandler, RUdpConnection::Owner, IConnec
 
 // ---- 握手 ----
 
-void RUdpClient::Impl::StartOnLoop(const RUdpTicket& t)
+void KcpClient::Impl::StartOnLoop(const KcpTicket& t)
 {
     if (shutting_down)
         return;
@@ -141,12 +141,12 @@ void RUdpClient::Impl::StartOnLoop(const RUdpTicket& t)
         return;
     }
     if (state != State::Idle)
-        LOG_FATAL("RUdpClient::Start 在 Running 状态下重复调用 server={}", server.ToString());
+        LOG_FATAL("KcpClient::Start 在 Running 状态下重复调用 server={}", server.ToString());
     active = t;
     last_error = 0;
     socket.reset();
     state = State::Handshaking;
-    if (const int e = UdpSocket::OpenClient(*loop, server, options.rudp, *this, socket); e != 0)
+    if (const int e = UdpSocket::OpenClient(*loop, server, options.kcp, *this, socket); e != 0)
     {
         FailHandshake(e);
         return;
@@ -167,23 +167,23 @@ void RUdpClient::Impl::StartOnLoop(const RUdpTicket& t)
                                     });
 }
 
-void RUdpClient::Impl::SendHello()
+void KcpClient::Impl::SendHello()
 {
-    const rudp::Control c = rudp::EncodeHello(active.conv, active.token);
+    const kcp::Control c = kcp::EncodeHello(active.conv, active.token);
     if (const int e = socket->Send({}, c.view(), nullptr, 0); e != 0)
         last_error = e; // 之前的 ICMP 不可达等；继续重试，超时时报告
 }
 
 // 放弃握手时告诉服务端：Accept 可能只是丢了或来晚了，服务端那边其实已经建好会话；不通知，
 // 它就只能等空闲超时才回收（默认不开）。尽力而为，发一个；服务端没有这个会话时会当成陌生来源忽略。
-void RUdpClient::Impl::SendAbort()
+void KcpClient::Impl::SendAbort()
 {
     if (socket && socket->open())
         (void)socket->Send(
-            {}, rudp::EncodeClose(active.conv, static_cast<std::uint8_t>(CloseReason::LocalClose)).view(), nullptr, 0);
+            {}, kcp::EncodeClose(active.conv, static_cast<std::uint8_t>(CloseReason::LocalClose)).view(), nullptr, 0);
 }
 
-void RUdpClient::Impl::OnHelloTimer()
+void KcpClient::Impl::OnHelloTimer()
 {
     if (state != State::Handshaking)
         return;
@@ -196,7 +196,7 @@ void RUdpClient::Impl::OnHelloTimer()
                                  });
 }
 
-void RUdpClient::Impl::CancelHandshakeTimers()
+void KcpClient::Impl::CancelHandshakeTimers()
 {
     if (hello_timer != 0)
         loop->Cancel(hello_timer);
@@ -207,21 +207,21 @@ void RUdpClient::Impl::CancelHandshakeTimers()
 
 // 握手失败：关 socket、回到 Idle，再回调（回调里直接 Start() 是合法的：它只是投递）。
 // 可能就在 socket 的 OnDatagram 里被调用，所以只关 fd，不销毁对象。
-void RUdpClient::Impl::FailHandshake(int err)
+void KcpClient::Impl::FailHandshake(int err)
 {
     CancelHandshakeTimers();
     if (socket)
         socket->Close();
     state = State::Idle;
-    LOG_WARN("rudp 握手 {} 失败 errno={}", server.ToString(), err);
+    LOG_WARN("kcp 握手 {} 失败 errno={}", server.ToString(), err);
     if (options.on_connect_failed)
         options.on_connect_failed(err, false);
 }
 
-void RUdpClient::Impl::OnDatagram(const sockaddr_storage&, socklen_t, std::span<const std::byte> data)
+void KcpClient::Impl::OnDatagram(const sockaddr_storage&, socklen_t, std::span<const std::byte> data)
 {
     LoopStats& st = loop->stats();
-    const auto packet = rudp::Parse(data);
+    const auto packet = kcp::Parse(data);
     if (!packet)
     {
         LoopStats::Bump(st.datagrams_dropped);
@@ -229,10 +229,10 @@ void RUdpClient::Impl::OnDatagram(const sockaddr_storage&, socklen_t, std::span<
     }
     if (state == State::Handshaking)
     {
-        if (packet->type == rudp::PacketType::Accept && packet->conv == active.conv &&
-            packet->version == rudp::kVersion)
+        if (packet->type == kcp::PacketType::Accept && packet->conv == active.conv &&
+            packet->version == kcp::kVersion)
             OnAccepted();
-        else if (packet->type == rudp::PacketType::Reject)
+        else if (packet->type == kcp::PacketType::Reject)
             FailHandshake(ErrnoFor(packet->reason));
         else
             LoopStats::Bump(st.datagrams_dropped); // 比 Accept 先到的数据：丢，KCP 会重传
@@ -243,12 +243,12 @@ void RUdpClient::Impl::OnDatagram(const sockaddr_storage&, socklen_t, std::span<
         LoopStats::Bump(st.datagrams_dropped);
         return;
     }
-    if (packet->type == rudp::PacketType::Accept)
+    if (packet->type == kcp::PacketType::Accept)
         return; // Hello 重传与 Accept 交叉：多出来的 Accept，正常
     conn->OnPacket(*packet);
 }
 
-void RUdpClient::Impl::OnAccepted()
+void KcpClient::Impl::OnAccepted()
 {
     CancelHandshakeTimers();
     if (!loop->table().TryReserve())
@@ -258,8 +258,8 @@ void RUdpClient::Impl::OnAccepted()
     }
     PeerInfo info;
     info.endpoint = server;
-    RUdpConnection* c = RUdpConnection::Create(
-        *loop, *socket, nullptr, 0, active.conv, std::move(info), *this, *this, options.connection, options.rudp);
+    KcpConnection* c = KcpConnection::Create(
+        *loop, *socket, nullptr, 0, active.conv, std::move(info), *this, *this, options.connection, options.kcp);
     if (c == nullptr)
     {
         loop->table().Unreserve();
@@ -269,7 +269,7 @@ void RUdpClient::Impl::OnAccepted()
     conn = c;
     state = State::Connected;
     awaiting_closed.store(true, std::memory_order_release);
-    // 句柄先于 OnConnected 发布：OnConnected 里就能经 RUdpClient::Send 发数据。
+    // 句柄先于 OnConnected 发布：OnConnected 里就能经 KcpClient::Send 发数据。
     handle.store(c->handle().raw(), std::memory_order_release);
     ArmTick();
     ArmPing();
@@ -279,9 +279,9 @@ void RUdpClient::Impl::OnAccepted()
 
 // ---- 连通之后：定时推进与心跳 ----
 
-void RUdpClient::Impl::ArmTick()
+void KcpClient::Impl::ArmTick()
 {
-    tick_timer = loop->RunAfter(std::chrono::milliseconds(options.rudp.interval_ms),
+    tick_timer = loop->RunAfter(std::chrono::milliseconds(options.kcp.interval_ms),
                                 [this]
                                 {
                                     tick_timer = 0;
@@ -292,7 +292,7 @@ void RUdpClient::Impl::ArmTick()
                                 });
 }
 
-void RUdpClient::Impl::ArmPing()
+void KcpClient::Impl::ArmPing()
 {
     if (options.ping_interval.count() <= 0)
         return;
@@ -302,12 +302,12 @@ void RUdpClient::Impl::ArmPing()
                                     ping_timer = 0;
                                     if (conn == nullptr || conn->closed())
                                         return;
-                                    (void)socket->Send({}, rudp::EncodePing(active.conv).view(), nullptr, 0);
+                                    (void)socket->Send({}, kcp::EncodePing(active.conv).view(), nullptr, 0);
                                     ArmPing();
                                 });
 }
 
-void RUdpClient::Impl::CancelRunTimers()
+void KcpClient::Impl::CancelRunTimers()
 {
     if (tick_timer != 0)
         loop->Cancel(tick_timer);
@@ -318,7 +318,7 @@ void RUdpClient::Impl::CancelRunTimers()
 
 // ---- 连接结束（NotifyClosed 里经转发器到这里）----
 
-void RUdpClient::Impl::HandleClosed(IConnection& c, CloseReason reason, int err)
+void KcpClient::Impl::HandleClosed(IConnection& c, CloseReason reason, int err)
 {
     handle.store(0, std::memory_order_release); // 先清句柄：回调里的 Send 得到 Closed
     conn = nullptr;
@@ -332,15 +332,15 @@ void RUdpClient::Impl::HandleClosed(IConnection& c, CloseReason reason, int err)
     {
         // 不在这里直接开始：旧连接的槽要到本轮回收才释放，连接表恰好满时 TryReserve 会误失败。
         // 定时器下一轮才触发，那时槽已经回收。
-        const RUdpTicket t = restart_ticket;
+        const KcpTicket t = restart_ticket;
         loop->RunAfter(std::chrono::milliseconds::zero(), [this, t] { StartOnLoop(t); });
     }
-    // 清标志必须是这里最后一步：RUdpClient 的析构等的就是它，清了之后 Impl 随时可能被销毁；
+    // 清标志必须是这里最后一步：KcpClient 的析构等的就是它，清了之后 Impl 随时可能被销毁；
     // 也必须在用户的 OnClosed 返回之后，否则析构会和还在执行的用户回调赛跑。
     awaiting_closed.store(false, std::memory_order_release);
 }
 
-void RUdpClient::Impl::StopOnLoop()
+void KcpClient::Impl::StopOnLoop()
 {
     restart_pending = false;
     switch (state)
@@ -356,7 +356,7 @@ void RUdpClient::Impl::StopOnLoop()
             state = State::Idle; // 自己叫停的，不回调 on_connect_failed
             return;
         case State::Connected:
-            handle.store(0, std::memory_order_release); // 先清句柄：之后 RUdpClient::Send 得到 Closed
+            handle.store(0, std::memory_order_release); // 先清句柄：之后 KcpClient::Send 得到 Closed
             state = State::Closing;
             if (conn != nullptr)
                 conn->Close(); // 它的 OnClosed 随后回调，那时才回到 Idle
@@ -366,16 +366,16 @@ void RUdpClient::Impl::StopOnLoop()
 
 // ---- 对外 ----
 
-RUdpClient::RUdpClient(EventLoop& loop,
-                       const RUdpEndpoint& server,
-                       RUdpClientOptions options,
+KcpClient::KcpClient(EventLoop& loop,
+                       const KcpEndpoint& server,
+                       KcpClientOptions options,
                        IConnectionHandler& handler)
     : server_(server.endpoint())
     , impl_(std::make_unique<Impl>(LoopSource::Of(loop), server.endpoint(), std::move(options), handler, handle_))
 {
 }
 
-RUdpClient::~RUdpClient()
+KcpClient::~KcpClient()
 {
     Impl& m = *impl_;
     if (m.loop == nullptr || !m.src.Running())
@@ -398,17 +398,17 @@ RUdpClient::~RUdpClient()
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
-int RUdpClient::Start()
+int KcpClient::Start()
 {
     Impl& m = *impl_;
     if (!m.src.Running())
         return ESHUTDOWN; // 回调里 Start()（文档允许）可能恰好撞上停机：返回 ESHUTDOWN，不是编程错误
-    RUdpTicket t;
+    KcpTicket t;
     {
         const std::lock_guard lk(m.ticket_mu);
         t = m.ticket;
     }
-    if (!t.valid() || !m.options.rudp.Valid() || m.options.connect_timeout.count() <= 0 ||
+    if (!t.valid() || !m.options.kcp.Valid() || m.options.connect_timeout.count() <= 0 ||
         m.options.hello_interval.count() <= 0 || m.options.ping_interval.count() < 0)
         return EINVAL;
     if (m.loop == nullptr)
@@ -416,7 +416,7 @@ int RUdpClient::Start()
     m.loop->Post(
         [&m, t]
         {
-            if (m.hook == 0) // 停机时 loop 自己放弃握手、不再重开：group 不认识 RUdpClient，只认钩子
+            if (m.hook == 0) // 停机时 loop 自己放弃握手、不再重开：group 不认识 KcpClient，只认钩子
             {
                 m.hook = m.loop->AddShutdownHook(
                     [&m]
@@ -431,7 +431,7 @@ int RUdpClient::Start()
     return 0;
 }
 
-void RUdpClient::Stop()
+void KcpClient::Stop()
 {
     Impl& m = *impl_;
     if (m.loop == nullptr)
@@ -439,13 +439,13 @@ void RUdpClient::Stop()
     m.loop->Post([&m] { m.StopOnLoop(); });
 }
 
-void RUdpClient::SetTicket(const RUdpTicket& ticket)
+void KcpClient::SetTicket(const KcpTicket& ticket)
 {
     const std::lock_guard lk(impl_->ticket_mu);
     impl_->ticket = ticket;
 }
 
-SendResult RUdpClient::Send(SharedBuffer payload)
+SendResult KcpClient::Send(SharedBuffer payload)
 {
     const ConnectionHandle h = handle();
     if (!h.valid())
@@ -453,6 +453,6 @@ SendResult RUdpClient::Send(SharedBuffer payload)
     return h.Send(std::move(payload));
 }
 
-RUdpEndpoint RUdpClient::server() const { return *RUdpEndpoint::From(server_); }
+KcpEndpoint KcpClient::server() const { return *KcpEndpoint::From(server_); }
 
 } // namespace breeze

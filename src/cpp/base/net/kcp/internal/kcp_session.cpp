@@ -1,4 +1,4 @@
-#include "base/net/rudp/internal/kcp_session.h"
+#include "base/net/kcp/internal/kcp_session.h"
 
 #include <ikcp.h>
 
@@ -8,7 +8,7 @@
 namespace breeze
 {
 
-// rudp::kKcpHeader（24）与 kMaxFragments（127）对应 ikcp.c 里的 IKCP_OVERHEAD 与 IKCP_WND_RCV - 1；
+// kcp::kKcpHeader（24）与 kMaxFragments（127）对应 ikcp.c 里的 IKCP_OVERHEAD 与 IKCP_WND_RCV - 1；
 // 这两个常量不在 ikcp.h 里，编译期对不上。升级 KCP 若改了它们，kcp_session_test 的 TestMss / TestMaxMessage 会失败。
 
 std::uint32_t KcpNowMs() noexcept
@@ -24,7 +24,7 @@ int KcpSession::OutputThunk(const char* buf, int len, IKCPCB*, void* user)
     return 0;
 }
 
-std::unique_ptr<KcpSession> KcpSession::Create(std::uint32_t conv, const RUdpOptions& o, Output out, void* user)
+std::unique_ptr<KcpSession> KcpSession::Create(std::uint32_t conv, const KcpOptions& o, Output out, void* user)
 {
     std::unique_ptr<KcpSession> s(new KcpSession);
     s->out_ = out;
@@ -34,7 +34,7 @@ std::unique_ptr<KcpSession> KcpSession::Create(std::uint32_t conv, const RUdpOpt
         return nullptr; // 析构时 kcp_ 为空，ikcp_release 不会被调
     ikcp_setoutput(s->kcp_, &KcpSession::OutputThunk);
     // mtu 含本库 1 字节包头：KCP 看到的上限要扣掉它，整个数据报才不超过 options.mtu。
-    if (ikcp_setmtu(s->kcp_, static_cast<int>(o.mtu - rudp::kDataPrefix)) != 0)
+    if (ikcp_setmtu(s->kcp_, static_cast<int>(o.mtu - kcp::kDataPrefix)) != 0)
         return nullptr;
     ikcp_wndsize(s->kcp_, static_cast<int>(o.send_window), static_cast<int>(o.recv_window));
     ikcp_nodelay(

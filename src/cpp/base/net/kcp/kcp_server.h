@@ -1,9 +1,9 @@
-// rudp 服务端：一个 UDP 端口，客户端凭准入票据握手后得到一条可靠有序的消息通道（KCP）。
+// kcp 服务端：一个 UDP 端口，客户端凭准入票据握手后得到一条可靠有序的消息通道（KCP）。
 // 设计与威胁模型见 docs/网络库设计.md §4.14。
 //
 // 与 TcpServer 的区别：
 // - 没有 codec / FrameCodecFactory：消息自带边界，handler 每次收到完整的一条。
-// - 准入靠票据：控制面（login / gate）经可信通道把 RUdpTicket 发给客户端，服务端用 IssueTicket / AddTicket 登记；
+// - 准入靠票据：控制面（login / gate）经可信通道把 KcpTicket 发给客户端，服务端用 IssueTicket / AddTicket 登记；
 //   客户端握手时出示，一次有效。没登记的来源发什么都建不起会话。
 // - 默认一个 socket、一个 loop（base）；reuse_port 开启后，同端口在 workers 的每个 loop 各建一个 socket（没有 workers 就只有 base 一个），
 //   内核按四元组分流。
@@ -26,18 +26,18 @@
 #include "base/net/connection/connection_options.h"
 #include "base/net/connection/server_interface.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/rudp/rudp_endpoint.h"
-#include "base/net/rudp/rudp_options.h"
-#include "base/net/rudp/rudp_ticket.h"
+#include "base/net/kcp/kcp_endpoint.h"
+#include "base/net/kcp/kcp_options.h"
+#include "base/net/kcp/kcp_ticket.h"
 
 namespace breeze
 {
 
-struct RUdpServerOptions
+struct KcpServerOptions
 {
     ConnectionOptions
         connection; // 水位、idle_timeout：对每条会话生效。客户端默认每秒一个心跳，idle_timeout 设成几倍间隔
-    RUdpOptions rudp;
+    KcpOptions kcp;
     // 空 = 全部接受。在 Hello 到达的 IO 线程上、校验票据之前运行；PeerInfo::endpoint 是对端的 udp://ip:port，
     // 没有 credentials。拒绝的计入 rejected_filter，对端收到 Reject；reuse_port 开启后可被多个 IO 线程并发调用。
     AcceptFilter accept_filter;
@@ -47,23 +47,23 @@ struct RUdpServerOptions
     bool reuse_port = false;
 };
 
-class RUdpServer final : public IServer
+class KcpServer final : public IServer
 {
 public:
     // workers 非空时 socket 建在 workers 的 loop 上（reuse_port 时每个 worker 一个），空则只在 base 上一个；
     // base 要求 driven_by_caller（或 group 里的 loop），也可以是 workers 里的一个 loop。
-    RUdpServer(EventLoop& base,
-               const RUdpEndpoint& endpoint,
-               RUdpServerOptions options,
+    KcpServer(EventLoop& base,
+               const KcpEndpoint& endpoint,
+               KcpServerOptions options,
                IConnectionHandler& handler,
                EventLoopGroup* workers = nullptr);
-    ~RUdpServer() override;
+    ~KcpServer() override;
 
-    RUdpServer(const RUdpServer&) = delete;
-    RUdpServer& operator=(const RUdpServer&) = delete;
+    KcpServer(const KcpServer&) = delete;
+    KcpServer& operator=(const KcpServer&) = delete;
 
     // workers（给了的话）必须已 Start（否则是编程错误，LOG_FATAL）；只能调用一次。阻塞到 bind 在 IO 线程上完成。
-    // 0 = 成功，否则 errno（EADDRINUSE、EACCES……），失败时已回滚；选项不合法（RUdpOptions::Valid 为假）EINVAL；
+    // 0 = 成功，否则 errno（EADDRINUSE、EACCES……），失败时已回滚；选项不合法（KcpOptions::Valid 为假）EINVAL；
     // loop 正在 / 已经停机 ESHUTDOWN。
     [[nodiscard]] int Start() override;
 
@@ -73,14 +73,14 @@ public:
 
     // 实际绑定的地址：端口填 0 时 Start 成功之后这里是系统分配的端口。Start 之前就是构造时给的端点。
     const Endpoint& endpoint() const noexcept override { return endpoint_; }
-    RUdpEndpoint local_endpoint() const;
+    KcpEndpoint local_endpoint() const;
 
     // ---- 准入票据，任意线程可调（Start 之前也行），不要求 loop 在运行 ----
 
     // 生成并登记一张票据（随机 conv 与 token），ttl 内凭它握手一次有效。ttl ≤ 0、或待用票据已满返回空。
-    [[nodiscard]] std::optional<RUdpTicket> IssueTicket(std::chrono::milliseconds ttl);
+    [[nodiscard]] std::optional<KcpTicket> IssueTicket(std::chrono::milliseconds ttl);
     // 登记别处（比如 login 进程）签发的票据。conv 为 0、ttl ≤ 0、conv 已被未过期的占用、待用票据已满返回 false。
-    [[nodiscard]] bool AddTicket(const RUdpTicket& ticket, std::chrono::milliseconds ttl);
+    [[nodiscard]] bool AddTicket(const KcpTicket& ticket, std::chrono::milliseconds ttl);
     // 当前登记的票据数，含已过期但还没被清扫的。
     std::size_t pending_tickets() const;
 

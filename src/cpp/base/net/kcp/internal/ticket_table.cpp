@@ -1,4 +1,4 @@
-#include "base/net/rudp/internal/ticket_table.h"
+#include "base/net/kcp/internal/ticket_table.h"
 
 #include <sys/random.h>
 
@@ -32,7 +32,7 @@ bool FillRandom(void* buf, std::size_t n)
 }
 
 // 常量时间比较：不因首个不同字节的位置提前返回。
-bool TokenEqual(const rudp::Token& a, const rudp::Token& b)
+bool TokenEqual(const kcp::Token& a, const kcp::Token& b)
 {
     unsigned diff = 0;
     for (std::size_t i = 0; i < a.size(); ++i)
@@ -49,7 +49,7 @@ void TicketTable::SweepLocked(Clock::time_point now)
 }
 
 bool TicketTable::InsertLocked(std::uint32_t conv,
-                               const rudp::Token& token,
+                               const kcp::Token& token,
                                std::chrono::milliseconds ttl,
                                Clock::time_point now)
 {
@@ -71,9 +71,9 @@ bool TicketTable::InsertLocked(std::uint32_t conv,
     return true;
 }
 
-std::optional<RUdpTicket> TicketTable::Issue(std::chrono::milliseconds ttl, Clock::time_point now)
+std::optional<KcpTicket> TicketTable::Issue(std::chrono::milliseconds ttl, Clock::time_point now)
 {
-    RUdpTicket t;
+    KcpTicket t;
     const std::lock_guard lk(mu_);
     // conv 撞上已有的概率是表大小 / 2^32，重试几次足够；还撞就放弃，不死循环。
     for (int attempt = 0; attempt < 8; ++attempt)
@@ -90,13 +90,13 @@ std::optional<RUdpTicket> TicketTable::Issue(std::chrono::milliseconds ttl, Cloc
     return std::nullopt;
 }
 
-bool TicketTable::Add(const RUdpTicket& ticket, std::chrono::milliseconds ttl, Clock::time_point now)
+bool TicketTable::Add(const KcpTicket& ticket, std::chrono::milliseconds ttl, Clock::time_point now)
 {
     const std::lock_guard lk(mu_);
     return InsertLocked(ticket.conv, ticket.token, ttl, now);
 }
 
-bool TicketTable::Consume(std::uint32_t conv, const rudp::Token& token, Clock::time_point now)
+bool TicketTable::Consume(std::uint32_t conv, const kcp::Token& token, Clock::time_point now)
 {
     const std::lock_guard lk(mu_);
     const auto it = entries_.find(conv);

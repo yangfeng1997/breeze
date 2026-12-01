@@ -150,7 +150,7 @@ void TestRejectsOtherSchemes()
     CHECK(!Endpoint::Parse("http://1.2.3.4:80"));
     CHECK(!Endpoint::Parse("1.2.3.4:80"));
     CHECK(!Endpoint::Parse("tcp:/1.2.3.4:80"));
-    CHECK(!Endpoint::Parse("rudp://1.2.3.4:80")); // scheme 是 udp，不是 rudp
+    CHECK(!Endpoint::Parse("kcp://1.2.3.4:80")); // scheme 是 udp，不是 kcp
 }
 
 // ToString 与 Parse 互逆。

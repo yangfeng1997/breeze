@@ -1,5 +1,5 @@
 // socket_address：Endpoint 与 sockaddr 互转、按协议族建 socket、数据报（UDP）的一来一回。
-// 这是 rudp 要用的地基：UDP 的 sendto / recvfrom 靠它。
+// 这是 kcp 要用的地基：UDP 的 sendto / recvfrom 靠它。
 // 无测试框架依赖：失败即 abort。
 
 #include "base/net/socket/socket_address.h"

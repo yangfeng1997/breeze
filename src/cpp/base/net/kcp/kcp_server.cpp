@@ -1,4 +1,4 @@
-#include "base/net/rudp/rudp_server.h"
+#include "base/net/kcp/kcp_server.h"
 
 #include <netinet/in.h>
 
@@ -18,9 +18,9 @@
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/stream/internal/loop_source.h"
-#include "base/net/rudp/internal/rudp_connection.h"
-#include "base/net/rudp/internal/ticket_table.h"
-#include "base/net/rudp/internal/udp_socket.h"
+#include "base/net/kcp/internal/kcp_connection.h"
+#include "base/net/kcp/internal/ticket_table.h"
+#include "base/net/kcp/internal/udp_socket.h"
 #include "base/net/socket/socket_address.h"
 
 namespace breeze
@@ -93,15 +93,15 @@ static_assert(sizeof(AddrKey) == 20, "AddrKeyHash 假定 ip 数组之前是 4 �
 
 } // namespace
 
-struct RUdpServer::Impl
+struct KcpServer::Impl
 {
     struct Shard;
 
-    Impl(LoopSource s, Endpoint ep, RUdpServerOptions o, IConnectionHandler& h);
+    Impl(LoopSource s, Endpoint ep, KcpServerOptions o, IConnectionHandler& h);
 
     LoopSource src;
     Endpoint endpoint;
-    RUdpServerOptions options;
+    KcpServerOptions options;
     IConnectionHandler& handler;
     TicketTable tickets;
     // Start 完成后不增减 shard；全部 socket 建好前不放行 Hello，避免扩组改变已有会话的四元组归属。
@@ -117,7 +117,7 @@ struct RUdpServer::Impl
     void Rollback();
 };
 
-struct RUdpServer::Impl::Shard final : IDatagramHandler, RUdpConnection::Owner
+struct KcpServer::Impl::Shard final : IDatagramHandler, KcpConnection::Owner
 {
     Shard(Impl& s, EventLoop& l)
         : server(s)
@@ -128,7 +128,7 @@ struct RUdpServer::Impl::Shard final : IDatagramHandler, RUdpConnection::Owner
 
     struct Session
     {
-        RUdpConnection* conn;
+        KcpConnection* conn;
         AddrKey key;
     };
 
@@ -138,7 +138,7 @@ struct RUdpServer::Impl::Shard final : IDatagramHandler, RUdpConnection::Owner
     std::unique_ptr<UdpSocket> socket;
     FlatHashMap<AddrKey, std::size_t, AddrKeyHash> by_addr; // → sessions 下标
     std::vector<Session> sessions;
-    std::vector<RUdpConnection*> active; // 要 Tick 的会话（有事可做的），静止的不在里面；tick_index 是它在这里的下标
+    std::vector<KcpConnection*> active; // 要 Tick 的会话（有事可做的），静止的不在里面；tick_index 是它在这里的下标
     EventLoop::TimerId tick_timer = 0;
     EventLoop::HookId hook = 0;
     bool accepting = false;
@@ -158,16 +158,16 @@ struct RUdpServer::Impl::Shard final : IDatagramHandler, RUdpConnection::Owner
     void TickAll();
     void RemoveActive(std::size_t i);
     bool ShouldLogReject();
-    void Reply(const sockaddr_storage& to, socklen_t to_len, const rudp::Control& c);
-    void HandleHello(const sockaddr_storage& src, socklen_t len, const AddrKey& key, const rudp::Packet& p);
-    void UnknownSource(const sockaddr_storage& src, socklen_t len, const rudp::Packet& p);
+    void Reply(const sockaddr_storage& to, socklen_t to_len, const kcp::Control& c);
+    void HandleHello(const sockaddr_storage& src, socklen_t len, const AddrKey& key, const kcp::Packet& p);
+    void UnknownSource(const sockaddr_storage& src, socklen_t len, const kcp::Packet& p);
 
     void OnDatagram(const sockaddr_storage& src, socklen_t len, std::span<const std::byte> data) override;
-    void OnConnectionDetached(RUdpConnection& conn) noexcept override;
-    void OnConnectionWake(RUdpConnection& conn) noexcept override;
+    void OnConnectionDetached(KcpConnection& conn) noexcept override;
+    void OnConnectionWake(KcpConnection& conn) noexcept override;
 };
 
-RUdpServer::Impl::Impl(LoopSource s, Endpoint ep, RUdpServerOptions o, IConnectionHandler& h)
+KcpServer::Impl::Impl(LoopSource s, Endpoint ep, KcpServerOptions o, IConnectionHandler& h)
     : src(s)
     , endpoint(std::move(ep))
     , options(std::move(o))
@@ -176,7 +176,7 @@ RUdpServer::Impl::Impl(LoopSource s, Endpoint ep, RUdpServerOptions o, IConnecti
 {
 }
 
-void RUdpServer::Impl::ReleaseLifecycle()
+void KcpServer::Impl::ReleaseLifecycle()
 {
     if (lifecycle_refs.fetch_sub(1, std::memory_order_acq_rel) != 1)
         return;
@@ -198,7 +198,7 @@ void RUdpServer::Impl::ReleaseLifecycle()
     }
 }
 
-void RUdpServer::Impl::Rollback()
+void KcpServer::Impl::Rollback()
 {
     // Start 只在全部 shard 都 bind 成功之后才把登记投给 loop，所以失败时还没有任何东西登记进 loop：直接销毁（socket 析构关 fd）。
     shards.clear();
@@ -206,18 +206,18 @@ void RUdpServer::Impl::Rollback()
     drained.store(false, std::memory_order_relaxed);
 }
 
-int RUdpServer::Impl::Shard::Prepare(const Endpoint& local)
+int KcpServer::Impl::Shard::Prepare(const Endpoint& local)
 {
     if (!loop->accepting() || !server.src.Running())
         return ESHUTDOWN;
-    if (const int e = UdpSocket::PrepareServer(*loop, local, server.options.rudp, *this, socket, server.options.reuse_port);
+    if (const int e = UdpSocket::PrepareServer(*loop, local, server.options.kcp, *this, socket, server.options.reuse_port);
         e != 0)
         return e;
     accepting = true;
     return 0;
 }
 
-void RUdpServer::Impl::Shard::AttachOnLoop()
+void KcpServer::Impl::Shard::AttachOnLoop()
 {
     if (!accepting)
     {
@@ -227,7 +227,7 @@ void RUdpServer::Impl::Shard::AttachOnLoop()
     if (const int e = socket->Attach(); e != 0)
     {
         // 登记失败是可恢复的资源耗尽（ENOSPC / ENOMEM）；bind 已经成功，这里没有调用方可以返回错误，记日志并让出这个 shard。
-        LOG_ERROR("RUdpServer 登记 socket 失败 endpoint={} errno={}", socket->local().ToString(), e);
+        LOG_ERROR("KcpServer 登记 socket 失败 endpoint={} errno={}", socket->local().ToString(), e);
         accepting = false;
         socket->Close();
         server.ReleaseLifecycle();
@@ -243,7 +243,7 @@ void RUdpServer::Impl::Shard::AttachOnLoop()
         });
 }
 
-void RUdpServer::Impl::Shard::StopAccepting()
+void KcpServer::Impl::Shard::StopAccepting()
 {
     if (accepting)
     {
@@ -257,7 +257,7 @@ void RUdpServer::Impl::Shard::StopAccepting()
     }
 }
 
-void RUdpServer::Impl::Shard::Cleanup()
+void KcpServer::Impl::Shard::Cleanup()
 {
     if (hook != 0)
         loop->RemoveShutdownHook(hook);
@@ -269,7 +269,7 @@ void RUdpServer::Impl::Shard::Cleanup()
         socket->Close();
 }
 
-void RUdpServer::Impl::Shard::CloseAll()
+void KcpServer::Impl::Shard::CloseAll()
 {
     StopAccepting();
     // Close 只是标记并排进回收列表，不会摘表，所以遍历期间 sessions 不变。
@@ -277,7 +277,7 @@ void RUdpServer::Impl::Shard::CloseAll()
         s.conn->Close();
 }
 
-bool RUdpServer::Impl::Shard::ShouldLogReject()
+bool KcpServer::Impl::Shard::ShouldLogReject()
 {
     const auto now = EventLoop::Clock::now();
     if (now - last_reject_log < std::chrono::seconds(1))
@@ -289,24 +289,24 @@ bool RUdpServer::Impl::Shard::ShouldLogReject()
     return true;
 }
 
-void RUdpServer::Impl::Shard::Reply(const sockaddr_storage& to, socklen_t to_len, const rudp::Control& c)
+void KcpServer::Impl::Shard::Reply(const sockaddr_storage& to, socklen_t to_len, const kcp::Control& c)
 {
     (void)socket->Send({}, c.view(), &to, to_len); // 失败（缓冲满）就丢：对端会重发
 }
 
 // ---- 收 ----
 
-void RUdpServer::Impl::Shard::OnDatagram(const sockaddr_storage& src, socklen_t len, std::span<const std::byte> data)
+void KcpServer::Impl::Shard::OnDatagram(const sockaddr_storage& src, socklen_t len, std::span<const std::byte> data)
 {
     LoopStats& st = loop->stats();
-    const auto packet = rudp::Parse(data);
+    const auto packet = kcp::Parse(data);
     const auto key = AddrKey::From(src, len);
     if (!packet || !key)
     {
         LoopStats::Bump(st.datagrams_dropped);
         return;
     }
-    if (packet->type == rudp::PacketType::Hello)
+    if (packet->type == kcp::PacketType::Hello)
     {
         HandleHello(src, len, *key, *packet);
         return;
@@ -322,42 +322,42 @@ void RUdpServer::Impl::Shard::OnDatagram(const sockaddr_storage& src, socklen_t 
 
 // 没有会话的来源发来数据：丢掉。Data / Ping 回一个 Close，让重启前的客户端立刻知道会话没了，
 // 而不是等心跳超时。Close 比触发它的包小，不会被用来放大流量。
-void RUdpServer::Impl::Shard::UnknownSource(const sockaddr_storage& src, socklen_t len, const rudp::Packet& p)
+void KcpServer::Impl::Shard::UnknownSource(const sockaddr_storage& src, socklen_t len, const kcp::Packet& p)
 {
     LoopStats::Bump(loop->stats().datagrams_dropped);
     std::uint32_t conv = 0;
-    if (p.type == rudp::PacketType::Data)
-        conv = rudp::PeekKcpConv(p.body);
-    else if (p.type == rudp::PacketType::Ping)
+    if (p.type == kcp::PacketType::Data)
+        conv = kcp::PeekKcpConv(p.body);
+    else if (p.type == kcp::PacketType::Ping)
         conv = p.conv;
     if (conv != 0)
-        Reply(src, len, rudp::EncodeClose(conv, static_cast<std::uint8_t>(CloseReason::PeerClosed)));
+        Reply(src, len, kcp::EncodeClose(conv, static_cast<std::uint8_t>(CloseReason::PeerClosed)));
 }
 
-void RUdpServer::Impl::Shard::HandleHello(const sockaddr_storage& src,
+void KcpServer::Impl::Shard::HandleHello(const sockaddr_storage& src,
                                    socklen_t len,
                                    const AddrKey& key,
-                                   const rudp::Packet& p)
+                                   const kcp::Packet& p)
 {
     LoopStats& st = loop->stats();
     // 同一来源已经有会话：Hello 是客户端没收到 Accept 的重传，重发 Accept（幂等）。conv 不同的不理。
     if (const auto it = by_addr.find(key); it != by_addr.end())
     {
-        RUdpConnection* c = sessions[it->second].conn;
+        KcpConnection* c = sessions[it->second].conn;
         if (c->conv() == p.conv && !c->closed())
-            Reply(src, len, rudp::EncodeAccept(c->conv()));
+            Reply(src, len, kcp::EncodeAccept(c->conv()));
         else
             LoopStats::Bump(st.datagrams_dropped);
         return;
     }
     if (!accepting || !server.accepting.load(std::memory_order_acquire))
     {
-        Reply(src, len, rudp::EncodeReject(rudp::RejectReason::Stopping));
+        Reply(src, len, kcp::EncodeReject(kcp::RejectReason::Stopping));
         return;
     }
-    if (p.version != rudp::kVersion)
+    if (p.version != kcp::kVersion)
     {
-        Reply(src, len, rudp::EncodeReject(rudp::RejectReason::Version));
+        Reply(src, len, kcp::EncodeReject(kcp::RejectReason::Version));
         return;
     }
 
@@ -366,7 +366,7 @@ void RUdpServer::Impl::Shard::HandleHello(const sockaddr_storage& src,
     if (server.options.accept_filter && !server.options.accept_filter(info))
     {
         LoopStats::Bump(st.rejected_filter);
-        Reply(src, len, rudp::EncodeReject(rudp::RejectReason::Filtered));
+        Reply(src, len, kcp::EncodeReject(kcp::RejectReason::Filtered));
         return;
     }
 
@@ -379,24 +379,24 @@ void RUdpServer::Impl::Shard::HandleHello(const sockaddr_storage& src,
             LOG_WARN("连接表已满，拒绝新会话 endpoint={}（此前被限频略去 {} 条）",
                      socket->local().ToString(),
                      std::exchange(suppressed_rejects, 0));
-        Reply(src, len, rudp::EncodeReject(rudp::RejectReason::Busy));
+        Reply(src, len, kcp::EncodeReject(kcp::RejectReason::Busy));
         return;
     }
     if (!server.tickets.Consume(p.conv, p.token))
     {
         loop->table().Unreserve();
         LoopStats::Bump(st.rejected_ticket);
-        Reply(src, len, rudp::EncodeReject(rudp::RejectReason::Ticket));
+        Reply(src, len, kcp::EncodeReject(kcp::RejectReason::Ticket));
         return;
     }
 
-    RUdpConnection* c = RUdpConnection::Create(
-        *loop, *socket, &src, len, p.conv, std::move(info), server.handler, *this, server.options.connection, server.options.rudp);
+    KcpConnection* c = KcpConnection::Create(
+        *loop, *socket, &src, len, p.conv, std::move(info), server.handler, *this, server.options.connection, server.options.kcp);
     if (c == nullptr)
     {
         loop->table().Unreserve(); // KCP 建不出来（内存不足）：票据已用掉，客户端要换一张
         LoopStats::Bump(st.rejected_resource);
-        Reply(src, len, rudp::EncodeReject(rudp::RejectReason::Busy));
+        Reply(src, len, kcp::EncodeReject(kcp::RejectReason::Busy));
         return;
     }
     c->owner_index = sessions.size();
@@ -404,14 +404,14 @@ void RUdpServer::Impl::Shard::HandleHello(const sockaddr_storage& src,
     by_addr.emplace(key, c->owner_index);
     server.lifecycle_refs.fetch_add(1, std::memory_order_relaxed);
     // Accept 先于 OnConnected 发出：OnConnected 里就能 Send，数据排在 Accept 之后，客户端不会先收到数据。
-    Reply(src, len, rudp::EncodeAccept(p.conv));
+    Reply(src, len, kcp::EncodeAccept(p.conv));
     LoopStats::Bump(st.accepted); // 先计数再回调：别的线程看到 OnConnected 时，accepted 一定已经到位
     c->Establish();
 }
 
 // ---- 摘表（会话回收前，由 NotifyClosed 触发）----
 
-void RUdpServer::Impl::Shard::OnConnectionDetached(RUdpConnection& conn) noexcept
+void KcpServer::Impl::Shard::OnConnectionDetached(KcpConnection& conn) noexcept
 {
     if (conn.ticking())
         RemoveActive(conn.tick_index); // 关了但还没被 TickAll 清走：回收前必须摘掉，否则活跃表里是悬空指针
@@ -429,11 +429,11 @@ void RUdpServer::Impl::Shard::OnConnectionDetached(RUdpConnection& conn) noexcep
 
 // ---- 定时推进 ----
 
-void RUdpServer::Impl::Shard::ArmTick()
+void KcpServer::Impl::Shard::ArmTick()
 {
     if (tick_timer != 0)
         return;
-    tick_timer = loop->RunAfter(std::chrono::milliseconds(server.options.rudp.interval_ms),
+    tick_timer = loop->RunAfter(std::chrono::milliseconds(server.options.kcp.interval_ms),
                                 [this]
                                 {
                                     tick_timer = 0;
@@ -441,16 +441,16 @@ void RUdpServer::Impl::Shard::ArmTick()
                                 });
 }
 
-void RUdpServer::Impl::Shard::OnConnectionWake(RUdpConnection& conn) noexcept
+void KcpServer::Impl::Shard::OnConnectionWake(KcpConnection& conn) noexcept
 {
     conn.tick_index = active.size();
     active.push_back(&conn);
     ArmTick();
 }
 
-void RUdpServer::Impl::Shard::RemoveActive(std::size_t i)
+void KcpServer::Impl::Shard::RemoveActive(std::size_t i)
 {
-    RUdpConnection* last = active.back();
+    KcpConnection* last = active.back();
     active.pop_back();
     if (i < active.size())
     {
@@ -462,7 +462,7 @@ void RUdpServer::Impl::Shard::RemoveActive(std::size_t i)
 // 只走活跃的会话（有事可做的）；静止的不在表里，空闲会话不占 CPU。没有活跃会话就不再装定时器，下一次唤醒时再装。
 // Tick 里的关闭只标记、不摘表（摘表在回收阶段）；回调里可能唤醒别的会话（push_back），所以按下标遍历、每轮重读大小，
 // 新加的在本轮就会被走到。
-void RUdpServer::Impl::Shard::TickAll()
+void KcpServer::Impl::Shard::TickAll()
 {
     const std::uint32_t now = KcpNowMs();
     for (std::size_t i = 0; i < active.size();)
@@ -478,9 +478,9 @@ void RUdpServer::Impl::Shard::TickAll()
 
 // ---- 对外 ----
 
-RUdpServer::RUdpServer(EventLoop& base,
-                       const RUdpEndpoint& endpoint,
-                       RUdpServerOptions options,
+KcpServer::KcpServer(EventLoop& base,
+                       const KcpEndpoint& endpoint,
+                       KcpServerOptions options,
                        IConnectionHandler& handler,
                        EventLoopGroup* workers)
     : endpoint_(endpoint.endpoint())
@@ -488,7 +488,7 @@ RUdpServer::RUdpServer(EventLoop& base,
 {
 }
 
-RUdpServer::~RUdpServer()
+KcpServer::~KcpServer()
 {
     Impl& m = *impl_;
     if (m.shards.empty() || !m.src.Running())
@@ -514,19 +514,19 @@ RUdpServer::~RUdpServer()
             });
 }
 
-int RUdpServer::Start()
+int KcpServer::Start()
 {
     Impl& m = *impl_;
-    if (!m.options.rudp.Valid())
+    if (!m.options.kcp.Valid())
         return EINVAL;
     if (!m.src.Running())
     {
         if (m.src.Stopping())
             return ESHUTDOWN;
-        LOG_FATAL("RUdpServer::Start 之前 workers（EventLoopGroup）必须已 Start() 成功 endpoint={}", m.endpoint.ToString());
+        LOG_FATAL("KcpServer::Start 之前 workers（EventLoopGroup）必须已 Start() 成功 endpoint={}", m.endpoint.ToString());
     }
     if (!m.shards.empty())
-        LOG_FATAL("RUdpServer 重复 Start endpoint={}", m.endpoint.ToString());
+        LOG_FATAL("KcpServer 重复 Start endpoint={}", m.endpoint.ToString());
 
     if (m.options.reuse_port)
     {
@@ -563,7 +563,7 @@ int RUdpServer::Start()
     return 0;
 }
 
-void RUdpServer::Stop()
+void KcpServer::Stop()
 {
     Impl& m = *impl_;
     m.accepting.store(false, std::memory_order_release);
@@ -571,19 +571,19 @@ void RUdpServer::Stop()
         shard->loop->Post([s = shard.get()] { s->StopAccepting(); });
 }
 
-RUdpEndpoint RUdpServer::local_endpoint() const
+KcpEndpoint KcpServer::local_endpoint() const
 {
-    // endpoint_ 由构造时的 RUdpEndpoint 而来，绑定后只是填上实际端口，种类不会变，所以转换一定成功。
-    return *RUdpEndpoint::From(endpoint_);
+    // endpoint_ 由构造时的 KcpEndpoint 而来，绑定后只是填上实际端口，种类不会变，所以转换一定成功。
+    return *KcpEndpoint::From(endpoint_);
 }
 
-std::optional<RUdpTicket> RUdpServer::IssueTicket(std::chrono::milliseconds ttl) { return impl_->tickets.Issue(ttl); }
+std::optional<KcpTicket> KcpServer::IssueTicket(std::chrono::milliseconds ttl) { return impl_->tickets.Issue(ttl); }
 
-bool RUdpServer::AddTicket(const RUdpTicket& ticket, std::chrono::milliseconds ttl)
+bool KcpServer::AddTicket(const KcpTicket& ticket, std::chrono::milliseconds ttl)
 {
     return impl_->tickets.Add(ticket, ttl);
 }
 
-std::size_t RUdpServer::pending_tickets() const { return impl_->tickets.size(); }
+std::size_t KcpServer::pending_tickets() const { return impl_->tickets.size(); }
 
 } // namespace breeze

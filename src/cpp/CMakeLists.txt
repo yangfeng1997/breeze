@@ -30,7 +30,7 @@ endif()
 find_package(Threads REQUIRED)
 find_package(CLI11 CONFIG REQUIRED)
 find_package(concurrentqueue CONFIG REQUIRED)
-find_package(kcp CONFIG REQUIRED)                # rudp 内部用（ARQ，只在 breeze_net_rudp 里 PRIVATE 链接）
+find_package(kcp CONFIG REQUIRED)                # kcp 内部用（ARQ，只在 breeze_net_kcp 里 PRIVATE 链接）
 find_package(readerwriterqueue CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(yaml-cpp CONFIG REQUIRED)
@@ -91,8 +91,8 @@ set(NET_DIR base/net)
 # poll 两个实现）、连接表、统计）、
 # socket/（UniqueFd、Endpoint 与 sockaddr 互转、按协议族建 socket）、endpoint/（地址与对端信息）、
 # codec/（分帧）、connection/（连接及其回调 / 句柄 / 选项，IServer / IClient）、stream/（TCP / UDS 共用的字节流：
-# 服务端 / 客户端基类，以及 Acceptor / Connector / StreamConnection 等实现）、tcp/、uds/、rudp/（每种传输一个目录：
-# 端点、选项、服务端、客户端，以及各自专有的 socket 选项 / 会话 / 票据）。stream、rudp 的实现文件比公开文件多，放在各自的
+# 服务端 / 客户端基类，以及 Acceptor / Connector / StreamConnection 等实现）、tcp/、uds/、kcp/（每种传输一个目录：
+# 端点、选项、服务端、客户端，以及各自专有的 socket 选项 / 会话 / 票据）。stream、kcp 的实现文件比公开文件多，放在各自的
 # internal/ 里与公开的服务端 / 客户端 / 端点 / 选项分开看，同样不做访问控制。外部代码只该 include 公开头，
 # 由 tools/check_includes.py 守着。
 # 测试公共件（net_test_util.h）与跨组件的集成测试，只给测试用。
@@ -526,7 +526,7 @@ if(BREEZE_BUILD_NET)
     ${NET_DIR}/uds/uds_endpoint.cpp
     ${NET_DIR}/uds/uds_server.cpp
     ${NET_DIR}/uds/uds_client.cpp
-    ${NET_DIR}/rudp/rudp_endpoint.cpp)
+    ${NET_DIR}/kcp/kcp_endpoint.cpp)
   # breeze_queue 是 PUBLIC：event_loop.h 里有 MpscQueue；breeze_buffer 同理：公开头里有 SharedBuffer / Buffer；
   # breeze_thread：event_loop_thread.h 里有 Thread，测试与 bench 要用。
   # breeze_string / breeze_random / breeze_hash：WebSocket 的 UTF-8 / base64 / 掩码键 / SHA-1，不出现在公开头里。
@@ -535,19 +535,19 @@ if(BREEZE_BUILD_NET)
   target_compile_options(breeze_net PRIVATE -Wall -Wextra)
   breeze_apply_log_level(breeze_net)
 
-  # rudp 单独一个库：KCP 只在这里 PRIVATE 链接，不用 rudp 的使用方（只用 TCP / UDS）不背这个依赖。
-  # 端点（RUdpEndpoint）仍在 breeze_net：它只是地址类型，NetModule 解析端点字符串要用。
-  add_library(breeze_net_rudp
-    ${NET_DIR}/rudp/rudp_protocol.cpp
-    ${NET_DIR}/rudp/rudp_server.cpp
-    ${NET_DIR}/rudp/rudp_client.cpp
-    ${NET_DIR}/rudp/internal/ticket_table.cpp
-    ${NET_DIR}/rudp/internal/udp_socket.cpp
-    ${NET_DIR}/rudp/internal/kcp_session.cpp
-    ${NET_DIR}/rudp/internal/rudp_connection.cpp)
-  target_link_libraries(breeze_net_rudp PUBLIC breeze_net PRIVATE kcp::kcp breeze_container breeze_logger)
-  target_compile_options(breeze_net_rudp PRIVATE -Wall -Wextra)
-  breeze_apply_log_level(breeze_net_rudp)
+  # kcp 单独一个库：KCP 只在这里 PRIVATE 链接，不用 kcp 的使用方（只用 TCP / UDS）不背这个依赖。
+  # 端点（KcpEndpoint）仍在 breeze_net：它只是地址类型，NetModule 解析端点字符串要用。
+  add_library(breeze_net_kcp
+    ${NET_DIR}/kcp/kcp_protocol.cpp
+    ${NET_DIR}/kcp/kcp_server.cpp
+    ${NET_DIR}/kcp/kcp_client.cpp
+    ${NET_DIR}/kcp/internal/ticket_table.cpp
+    ${NET_DIR}/kcp/internal/udp_socket.cpp
+    ${NET_DIR}/kcp/internal/kcp_session.cpp
+    ${NET_DIR}/kcp/internal/kcp_connection.cpp)
+  target_link_libraries(breeze_net_kcp PUBLIC breeze_net PRIVATE kcp::kcp breeze_container breeze_logger)
+  target_compile_options(breeze_net_kcp PRIVATE -Wall -Wextra)
+  breeze_apply_log_level(breeze_net_kcp)
 
   # TLS（BoringSSL）单独一个库：BoringSSL 只在这里 PRIVATE 链接，不用 TLS 的使用方不背这个依赖；breeze_net 里没有任何 TLS 类型，
   # 它只认 IStreamLayer 接口（stream/stream_layer_interface.h）。公开头（tls_options.h / tls_context.h）也不含 openssl 的头文件。
@@ -640,7 +640,7 @@ if(BREEZE_BUILD_NET)
     set(NET_MODULE_TLS_SRC ${NET_MODULE_DIR}/net_module_tls_stub.cpp)
   endif()
   add_library(breeze_net_module ${NET_MODULE_DIR}/main_loop_executor.cpp ${NET_MODULE_DIR}/net_module.cpp ${NET_MODULE_TLS_SRC})
-  target_link_libraries(breeze_net_module PUBLIC breeze_net breeze_net_rudp breeze_net_agent breeze_kernel breeze_queue
+  target_link_libraries(breeze_net_module PUBLIC breeze_net breeze_net_kcp breeze_net_agent breeze_kernel breeze_queue
                         breeze_config_schemas)
   if(BREEZE_BUILD_NET_TLS)
     # PUBLIC：net_module 的测试与使用方经它间接用到 TlsContext 的符号（静态库不传递链接就需要每个使用方自己链）。
@@ -860,7 +860,7 @@ add_test(NAME shared_buffer_test COMMAND shared_buffer_test)
 if(BREEZE_BUILD_NET)
   # breeze_net_test(<名> [DIR <子目录>] [LIB <库>])：${NET_DIR}/[<子目录>/]<名>.cpp 编成同名测试，
   # 测试放在被测代码所在的目录，跨组件的集成测试放 testing/。
-  # LIB = 链接的库（默认 breeze_net，rudp 的测试用 breeze_net_rudp）。
+  # LIB = 链接的库（默认 breeze_net，kcp 的测试用 breeze_net_kcp）。
   # 测试公共件（base/net/testing/net_test_util.h）与别的头一样从 src/cpp 起算 include。
   # 每个测试另有一个 <名>_poll 变体（标签 poll）：同一个可执行文件，环境变量 BREEZE_NET_TEST_POLLER=poll 把默认后端
   # 换成 PollPoller（testing/test_poller_env.cpp 在 main 之前读它）。NO_POLL = 不要 poll 变体（测试本身就直接指定 Poller）。
@@ -978,7 +978,7 @@ if(BREEZE_BUILD_NET)
   endif()
   breeze_net_test(tcp_endpoint_test DIR tcp)
   breeze_net_test(uds_endpoint_test DIR uds)
-  breeze_net_test(rudp_endpoint_test DIR rudp)
+  breeze_net_test(kcp_endpoint_test DIR kcp)
   breeze_net_test(socket_address_test DIR socket)
   breeze_net_test(tcp_server_test DIR tcp)
   breeze_net_test(uds_server_test DIR uds)
@@ -994,14 +994,14 @@ if(BREEZE_BUILD_NET)
   breeze_net_test(net_flow_test DIR testing)
   breeze_net_test(net_lifecycle_test DIR testing)
 
-  # rudp：协议与票据表是纯逻辑，不依赖 KCP；其余经 breeze_net_rudp。
-  breeze_net_test(rudp_protocol_test DIR rudp LIB breeze_net_rudp)
-  breeze_net_test(ticket_table_test DIR rudp/internal LIB breeze_net_rudp)
-  breeze_net_test(kcp_session_test DIR rudp/internal LIB breeze_net_rudp)
-  breeze_net_test(udp_socket_test DIR rudp/internal LIB breeze_net_rudp)
-  breeze_net_test(rudp_server_test DIR rudp LIB breeze_net_rudp)
-  breeze_net_test(rudp_client_test DIR rudp LIB breeze_net_rudp)
-  breeze_net_test(rudp_test DIR testing LIB breeze_net_rudp)
+  # kcp：协议与票据表是纯逻辑，不依赖 KCP；其余经 breeze_net_kcp。
+  breeze_net_test(kcp_protocol_test DIR kcp LIB breeze_net_kcp)
+  breeze_net_test(ticket_table_test DIR kcp/internal LIB breeze_net_kcp)
+  breeze_net_test(kcp_session_test DIR kcp/internal LIB breeze_net_kcp)
+  breeze_net_test(udp_socket_test DIR kcp/internal LIB breeze_net_kcp)
+  breeze_net_test(kcp_server_test DIR kcp LIB breeze_net_kcp)
+  breeze_net_test(kcp_client_test DIR kcp LIB breeze_net_kcp)
+  breeze_net_test(kcp_test DIR testing LIB breeze_net_kcp)
 
   # 共享内存通道的握手与服务端 / 客户端。fd_passing_test 测通用的 UDS 传 fd（在 breeze_net 里）。
   breeze_net_test(fd_passing_test DIR stream/internal)
@@ -1098,7 +1098,7 @@ if(BREEZE_BUILD_BENCH AND BREEZE_BUILD_NET)
   target_compile_options(muduo_bench PRIVATE -w -include ctime)
 
   add_executable(net_bench bench/net_bench.cpp)
-  target_link_libraries(net_bench PRIVATE breeze_net breeze_net_rudp breeze_net_module breeze_logger muduo_bench)
+  target_link_libraries(net_bench PRIVATE breeze_net breeze_net_kcp breeze_net_module breeze_logger muduo_bench)
   # tls / ws / wss 传输：证书在进程内现造（testing/tls_test_util.h 用 BoringSSL），所以 bench 也链 OpenSSL。
   if(BREEZE_BUILD_NET_TLS)
     target_link_libraries(net_bench PRIVATE breeze_net_tls OpenSSL::SSL OpenSSL::Crypto)

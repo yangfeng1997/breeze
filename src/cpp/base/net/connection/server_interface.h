@@ -1,4 +1,4 @@
-// 服务端的传输无关接口：TcpServer / UdsServer / RUdpServer / AgentServer 都实现它（TCP 与 UDS 的两个内部都组合同一个 StreamListener）。
+// 服务端的传输无关接口：TcpServer / UdsServer / KcpServer / AgentServer 都实现它（TCP 与 UDS 的两个内部都组合同一个 StreamListener）。
 // NetModule 经它持有各种服务端，业务代码需要"某个服务端的统一句柄"时也用它；要类型化的端点与选项，直接用具体类。
 // 设计见 docs/网络库设计.md §4.1 / §4.13。
 
