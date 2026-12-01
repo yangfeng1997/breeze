@@ -21,8 +21,8 @@
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/stream/stream_client.h"
-#include "base/net/stream/stream_server.h"
+#include "base/net/stream/internal/stream_dialer.h"
+#include "base/net/stream/internal/stream_listener.h"
 #include "base/net/testing/net_test_util.h"
 
 using namespace breeze;
@@ -52,7 +52,7 @@ struct Fixture
     EventRecorder rec;
     LengthPrefixCodecFactory factory;
     StartedGroup group;
-    StreamServer server;
+    StreamListener server;
 };
 
 int TryConnect(const Endpoint& ep)
@@ -219,7 +219,7 @@ void TestDestructorDoesNotDrain()
     std::unique_ptr<TestClient> c;
     {
         StartedGroup group({2, 16});
-        StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, rec, factory, &group);
+        StreamListener server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, rec, factory, &group);
         CHECK(server.Start() == 0);
         c = std::make_unique<TestClient>(server.endpoint());
         rec.WaitConnected(0);
@@ -285,9 +285,9 @@ void TestServerAndClientInOneGroupShutDownTogether()
     EventRecorder cli_rec;
     LengthPrefixCodecFactory factory(kMaxFrame);
     StartedGroup group({2, 64});
-    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), BigWater(), srv_rec, factory, &group);
+    StreamListener server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), BigWater(), srv_rec, factory, &group);
     CHECK(server.Start() == 0);
-    StreamClient client(group.LoopAt(0), server.endpoint(), {}, ReconnectPolicy{20ms, 100ms, 2.0, 0.0}, cli_rec, factory);
+    StreamDialer client(group.LoopAt(0), server.endpoint(), {}, ReconnectPolicy{20ms, 100ms, 2.0, 0.0}, cli_rec, factory);
     CHECK(client.Start() == 0);
     cli_rec.WaitConnected(0);
     for (int i = 0; i < 50; ++i)
@@ -322,7 +322,7 @@ void TestShutdownStopsRetryingClient()
         CHECK(sock::LocalEndpoint(fd.get(), local) == 0 && local);
         dead = *local; // 先绑后关：当下没人监听
     }
-    StreamClient client(group.LoopAt(0), dead, std::move(co), ReconnectPolicy{10ms, 50ms, 2.0, 0.0}, rec, factory);
+    StreamDialer client(group.LoopAt(0), dead, std::move(co), ReconnectPolicy{10ms, 50ms, 2.0, 0.0}, rec, factory);
     CHECK(client.Start() == 0);
     CHECK(WaitUntil([&] { return failures.load() >= 3; }));
     group.Shutdown(500ms);
@@ -377,7 +377,7 @@ void TestShutdownIdleHookReturningTrueDoesNotSleep()
     CHECK(std::chrono::steady_clock::now() - t0 < 1500ms); // 返回 false 时每轮至少睡 1ms，2000 轮会超过 2s
 }
 
-// group 已经在停机 / 已停机：StreamServer / StreamClient 的 Start 返回 ESHUTDOWN，不是编程错误（回调里 Start()
+// group 已经在停机 / 已停机：StreamListener / StreamDialer 的 Start 返回 ESHUTDOWN，不是编程错误（回调里 Start()
 // 恰好撞上停机）。
 void TestStartAfterShutdownReturnsEshutdown()
 {
@@ -386,8 +386,8 @@ void TestStartAfterShutdownReturnsEshutdown()
     LengthPrefixCodecFactory factory(kMaxFrame);
     EventLoopGroup group({1, 8});
     CHECK(group.Start() == 0);
-    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, rec, factory, &group);
-    StreamClient client(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 1), {}, ReconnectPolicy{}, rec, factory);
+    StreamListener server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, rec, factory, &group);
+    StreamDialer client(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 1), {}, ReconnectPolicy{}, rec, factory);
     CHECK(!group.stopping());
     group.Shutdown(100ms);
     CHECK(group.stopping() && !group.running());
@@ -395,7 +395,7 @@ void TestStartAfterShutdownReturnsEshutdown()
     CHECK(client.Start() == ESHUTDOWN);
 }
 
-// 停机期间，在 Stopping 阶段里从另一个线程调 StreamClient::Start（模拟 on_connect_failed 回调里的 Start() 撞上停机）：
+// 停机期间，在 Stopping 阶段里从另一个线程调 StreamDialer::Start（模拟 on_connect_failed 回调里的 Start() 撞上停机）：
 // 不崩，返回 ESHUTDOWN 或 0（赶在状态翻转之前）。
 void TestStartRacingShutdownNeverCrashes()
 {
@@ -405,7 +405,7 @@ void TestStartRacingShutdownNeverCrashes()
         LengthPrefixCodecFactory factory(kMaxFrame);
         EventLoopGroup group({1, 8});
         CHECK(group.Start() == 0);
-        StreamClient client(
+        StreamDialer client(
             group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 1), {}, ReconnectPolicy{20ms, 100ms, 2.0, 0.0}, rec, factory);
         std::atomic<bool> go{false};
         std::atomic<int> rc{-1};

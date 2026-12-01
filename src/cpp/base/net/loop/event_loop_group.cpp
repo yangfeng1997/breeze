@@ -139,7 +139,7 @@ void EventLoopGroup::Shutdown(std::chrono::milliseconds deadline, std::move_only
     StopWorkers(workers_.size());
     GroupRegistry::Global().Unregister(id_); // 之后本 group 的句柄解析不到
     state_ = State::Stopped;
-    // loop 对象留到析构：引用它们的 StreamServer / 迟到的任务不会碰到已销毁的对象，线程已经 join，不会再有人运行它们。
+    // loop 对象留到析构：引用它们的服务端 / 迟到的任务不会碰到已销毁的对象，线程已经 join，不会再有人运行它们。
 }
 
 NetStats EventLoopGroup::GetStats() const

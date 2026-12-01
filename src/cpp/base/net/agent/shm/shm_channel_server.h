@@ -1,8 +1,8 @@
 // Agent 一侧：监听一个 UDS，对每个来握手的 App 创建一条共享内存通道，把 memfd 与两个 eventfd 交给它，
 // 并替调用方跑完 Tx 环的消费循环（唤醒协议）。设计见 docs/共享内存IPC设计.md §5 / §6.1。
 //
-// 用法与 StreamServer 一致：收 EventLoopGroup&，Start() 阻塞到 bind / listen 在 IO 线程上完成，
-// 停机走 group 的停机钩子。
+// 用法与 TcpServer 一致：收 EventLoop& base，Start() 的 bind / listen 在调用线程里做完，
+// 停机走 loop 的停机钩子。
 // 一个服务端的全部通道、握手与回调都在 accept 所在的那一个 loop 上
 // （第一版容量上限就是一个 IO 线程；分到多个 loop 以后再说）。
 //
@@ -162,7 +162,7 @@ public:
 // StreamConnection 当数据通道（帧由 factory 创建的 IFrameCodec 切），消息经 handler 的 OnMessage 到达。
 // 业务回调里 `IConnection::GetContext<UdsPeerContext>()` 取到这条连接的身份（busid / SO_PEERCRED）。
 // 没有提供 handler / factory 时，仅 UDS 的 Hello 回 Reject(ENOTSUP)，ShmPreferred 在共享内存给不了时回 Reject。
-// handler 只持引用，要比这些连接活得久（同 StreamServer 的约定）；factory 按值持有。
+// handler 只持引用，要比这些连接活得久（同 TcpServer 的约定）；factory 按值持有。
 struct ShmUdsDataPath
 {
     IConnectionHandler* handler = nullptr;

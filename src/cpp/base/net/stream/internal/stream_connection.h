@@ -80,7 +80,7 @@ public:
     const PeerInfo& peer() const noexcept override { return peer_; }
     ConnectionHandle handle() const noexcept override { return handle_; }
 
-    // 装配代码（StreamServer / StreamClient）在 Create 之后调用：登记到 epoll；没有握手就立即回调 OnConnected，
+    // 装配代码（StreamListener / StreamDialer）在 Create 之后调用：登记到 epoll；没有握手就立即回调 OnConnected，
     // 有握手则开始握手（OnConnected 等全部握手完成再回调）。
     // 登记失败（新 fd 的 epoll_ctl 遇到 ENOSPC / ENOMEM）返回 false：只关这一条，没有任何回调，进程继续。
     [[nodiscard]] bool Establish();

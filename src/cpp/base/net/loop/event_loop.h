@@ -1,7 +1,7 @@
 // 一个线程上的全部 IO：平台等待（经 Poller）、跨线程投递、定时器、连接的延后回收。设计见 docs/网络库设计.md §4.5 / §4.8。
 //
 // 公开类型（muduo 式用法）：Run / RunOnce 不创建线程，线程由使用方决定——自己的线程里 Run（options.driven_by_caller，
-// StreamServer / StreamClient 接收 EventLoop&），或者交给 EventLoopGroup 创建并持有；测试直接在当前线程 RunOnce。
+// TcpServer / TcpClient 等接收 EventLoop&），或者交给 EventLoopGroup 创建并持有；测试直接在当前线程 RunOnce。
 // 业务只该用 Init / Run / Post / Quit / Shutdown / RunAfter 这一小撮，其余是网络库内部用的。
 //
 // 线程规则：Post / Quit 任意线程可调；其余成员只能在 loop 线程调用。loop 有三个状态：

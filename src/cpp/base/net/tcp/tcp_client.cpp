@@ -27,13 +27,13 @@ TcpClient::TcpClient(EventLoop& loop,
                      ReconnectPolicy policy,
                      IConnectionHandler& handler,
                      FrameCodecFactory factory)
-    : StreamClient(loop, peer.endpoint(), ToStreamOptions(std::move(options)), policy, handler, std::move(factory))
+    : dialer_(loop, peer.endpoint(), ToStreamOptions(std::move(options)), policy, handler, std::move(factory))
 {
 }
 
 TcpEndpoint TcpClient::peer() const
 {
-    // 基类的端点由构造时的 TcpEndpoint 而来，种类不会变，所以转换一定成功。
+    // dialer 的端点由构造时的 TcpEndpoint 而来，种类不会变，所以转换一定成功。
     return *TcpEndpoint::From(endpoint());
 }
 

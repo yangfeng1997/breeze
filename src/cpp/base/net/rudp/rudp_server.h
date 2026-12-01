@@ -11,7 +11,7 @@
 // - 会话按来源 ip:port 固定，不支持迁移（客户端换网络要重新握手，拿新票据）。
 // - 没有加密与完整性保护（v1）：票据防的是"谁能建会话"，不防在路径上的人读 / 改 / 注入数据报。
 //
-// 生命周期、Start / Stop 的约定同 StreamServer（见 stream/stream_server.h）：
+// 生命周期、Start / Stop 的约定同 TcpServer（见 stream/internal/stream_listener.h）：
 // handler 只持引用，须比 loop 的 Shutdown 活得久；对象自己也须覆盖到 Shutdown 返回之后；
 // 析构时若 loop 仍在运行，会先同步关掉所有会话、等它们回收完（保险，不是用法）。
 

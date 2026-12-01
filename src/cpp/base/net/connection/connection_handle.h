@@ -6,7 +6,7 @@
 // 所以迟到的消息 / 事件不会串到复用了同一个槽的新连接上。
 //
 // 限制：每进程 ≤16 个 group，每 group ≤256 个 loop，每 loop ≤2^20 个连接；generation 从 1 起，
-// 所以 raw == 0 恒为无效句柄（StreamClient 的原子句柄用 0 表示"无连接"）。
+// 所以 raw == 0 恒为无效句柄（StreamDialer 的原子句柄用 0 表示"无连接"）。
 // group 销毁后其句柄作废：解析不到时返回 Closed；使用方须在销毁 group 之前丢弃它的句柄，并保证销毁时没有线程仍在 Send。
 
 #pragma once

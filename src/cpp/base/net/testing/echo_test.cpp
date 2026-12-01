@@ -30,7 +30,7 @@
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/connection/connection_interface.h"
 #include "base/net/loop/event_loop_thread.h"
-#include "base/net/stream/stream_server.h"
+#include "base/net/stream/internal/stream_listener.h"
 #include "base/net/stream/internal/stream_socket.h"
 
 using namespace breeze;
@@ -240,7 +240,7 @@ struct Server
     static EventLoopOptions DrivenOptions()
     {
         EventLoopOptions o;
-        o.driven_by_caller = true; // StreamServer(EventLoop&) 要求：连接才有句柄
+        o.driven_by_caller = true; // StreamListener(EventLoop&) 要求：连接才有句柄
         return o;
     }
     static StreamServerOptions ServerOptions()
@@ -265,7 +265,7 @@ struct Server
 
     EventLoopThread lt;
     LengthPrefixCodecFactory factory;
-    StreamServer srv;
+    StreamListener srv;
 };
 
 // ---- 客户端：阻塞风格的辅助，全部带超时 ----

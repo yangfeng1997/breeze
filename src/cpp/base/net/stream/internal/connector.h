@@ -1,7 +1,7 @@
-// StreamClient 在 loop 上的状态机：非阻塞 connect → 连上后建 IConnection → 断开后按退避重连。
+// StreamDialer 在 loop 上的状态机：非阻塞 connect → 连上后建 IConnection → 断开后按退避重连。
 // 设计见 docs/网络库设计.md §4.8。
 //
-// 全部成员只能在所属 loop 线程调用（StreamClient 把 Start / Stop 投递过来串行处理）。
+// 全部成员只能在所属 loop 线程调用（StreamDialer 把 Start / Stop 投递过来串行处理）。
 // 同一时刻最多一条连接或一次连接尝试：旧连接的 OnClosed 没回调之前不开始新的尝试。
 
 #pragma once
@@ -15,7 +15,7 @@
 #include "base/net/loop/event_loop.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/stream/internal/backoff.h"
-#include "base/net/stream/stream_client.h"
+#include "base/net/stream/internal/stream_dialer.h"
 
 namespace breeze
 {
@@ -23,7 +23,7 @@ namespace breeze
 class Connector final
 {
 public:
-    // handle 是 StreamClient 持有的原子句柄（0 = 无连接）：IO 线程在连接 / 断开时写，任意线程的 StreamClient::Send 读。
+    // handle 是 StreamDialer 持有的原子句柄（0 = 无连接）：IO 线程在连接 / 断开时写，任意线程的 StreamDialer::Send 读。
     // handler 只持引用；factory 按值持有。
     Connector(EventLoop& loop,
               Endpoint endpoint,
@@ -44,7 +44,7 @@ public:
     // 停机用：同 Stop，但不关已建立的连接（group 随后统一优雅关闭），只保证它断开后不再重连。
     void Detach();
 
-    // 最近一次 Stop 关掉的连接，OnClosed 是否还没回调。StreamClient 析构要等它回到 false，否则 OnClosed
+    // 最近一次 Stop 关掉的连接，OnClosed 是否还没回调。StreamDialer 析构要等它回到 false，否则 OnClosed
     // 会落在已销毁的对象上。
     bool awaiting_closed() const noexcept { return awaiting_closed_.load(std::memory_order_acquire); }
 
@@ -60,7 +60,7 @@ private:
         }
         void OnConnected(IConnection& c) noexcept override
         {
-            owner_.OnEstablished(c); // 先发布句柄：OnConnected 里就能经 StreamClient::Send 发数据
+            owner_.OnEstablished(c); // 先发布句柄：OnConnected 里就能经 StreamDialer::Send 发数据
             user_.OnConnected(c);
         }
         void OnMessage(IConnection& c, std::span<const std::byte> payload) noexcept override

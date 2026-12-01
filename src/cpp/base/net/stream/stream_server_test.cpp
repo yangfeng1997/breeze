@@ -1,8 +1,8 @@
-// StreamServer：Start 的错误与回滚、连接在 group 里的分布、AcceptFilter、过载拒绝、Stop 只停 accept、析构、
+// StreamListener：Start 的错误与回滚、连接在 group 里的分布、AcceptFilter、过载拒绝、Stop 只停 accept、析构、
 // 选项透传、统计，以及 TCP 与 UDS 两个 server 共用一个 group。
 // 无测试框架依赖：失败即 abort。每个用例结束时检查没有 fd / 线程泄漏。
 
-#include "base/net/stream/stream_server.h"
+#include "base/net/stream/internal/stream_listener.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -54,7 +54,7 @@ struct Fixture
     EventRecorder rec;
     LengthPrefixCodecFactory factory;
     StartedGroup group;
-    StreamServer server;
+    StreamListener server;
 };
 
 Endpoint LoopbackAnyPort() { return *Endpoint::Tcp("127.0.0.1", 0); }
@@ -86,21 +86,21 @@ void TestStartErrorsRollBack()
     CHECK(group.Start() == 0);
 
     // 端口被占：EADDRINUSE
-    StreamServer first(group.LoopAt(0), LoopbackAnyPort(), {}, rec, factory, &group);
+    StreamListener first(group.LoopAt(0), LoopbackAnyPort(), {}, rec, factory, &group);
     CHECK(first.Start() == 0);
     CHECK(first.endpoint().port() != 0); // 端口填 0 时，成功后这里是系统分配的
-    StreamServer clash(group.LoopAt(0), first.endpoint(), {}, rec, factory, &group);
+    StreamListener clash(group.LoopAt(0), first.endpoint(), {}, rec, factory, &group);
     CHECK(clash.Start() == EADDRINUSE);
 
     // UDS：有人在监听 → EADDRINUSE；路径上是普通文件 → EADDRINUSE 且文件不被动
     const Endpoint uds = dir.Unix("a.sock");
-    StreamServer u1(group.LoopAt(0), uds, {}, rec, factory, &group);
+    StreamListener u1(group.LoopAt(0), uds, {}, rec, factory, &group);
     CHECK(u1.Start() == 0);
-    StreamServer u2(group.LoopAt(0), uds, {}, rec, factory, &group);
+    StreamListener u2(group.LoopAt(0), uds, {}, rec, factory, &group);
     CHECK(u2.Start() == EADDRINUSE);
     const Endpoint file_ep = dir.Unix("plain");
     CHECK(::close(::open((dir.path() + "/plain").c_str(), O_CREAT | O_WRONLY, 0600)) == 0);
-    StreamServer u3(group.LoopAt(0), file_ep, {}, rec, factory, &group);
+    StreamListener u3(group.LoopAt(0), file_ep, {}, rec, factory, &group);
     CHECK(u3.Start() == EADDRINUSE);
     struct stat st{};
     CHECK(::stat((dir.path() + "/plain").c_str(), &st) == 0 && S_ISREG(st.st_mode));
@@ -112,13 +112,13 @@ void TestStartErrorsRollBack()
         CHECK(sock::CreateStreamSocket(stale, fd) == 0);
         CHECK(sock::Bind(fd.get(), stale) == 0); // fd 关闭后文件仍在，没人监听
     }
-    StreamServer u4(group.LoopAt(0), stale, {}, rec, factory, &group);
+    StreamListener u4(group.LoopAt(0), stale, {}, rec, factory, &group);
     CHECK(u4.Start() == 0);
 
     // 失败的 server 不留 fd：能再用同一个对象之外的新对象在被占端口释放后 Start
     first.Stop();
     CHECK(WaitUntil([&] { return TryConnect(first.endpoint()) != 0; }));
-    StreamServer again(group.LoopAt(0), first.endpoint(), {}, rec, factory, &group);
+    StreamListener again(group.LoopAt(0), first.endpoint(), {}, rec, factory, &group);
     CHECK(again.Start() == 0);
 }
 
@@ -133,8 +133,8 @@ void TestTcpAndUdsShareOneGroup()
     LengthPrefixCodecFactory factory(kMaxFrame);
     EventLoopGroup group({2, 64});
     CHECK(group.Start() == 0);
-    StreamServer tcp(group.LoopAt(0), LoopbackAnyPort(), {}, rec, factory, &group);
-    StreamServer uds(group.LoopAt(0), dir.Unix("g.sock"), {}, rec, factory, &group);
+    StreamListener tcp(group.LoopAt(0), LoopbackAnyPort(), {}, rec, factory, &group);
+    StreamListener uds(group.LoopAt(0), dir.Unix("g.sock"), {}, rec, factory, &group);
     CHECK(tcp.Start() == 0);
     CHECK(uds.Start() == 0);
 
@@ -360,7 +360,7 @@ void TestStopBeforeStartIsNoop()
     LengthPrefixCodecFactory factory;
     EventLoopGroup group({1, 8});
     CHECK(group.Start() == 0);
-    StreamServer s(group.LoopAt(0), LoopbackAnyPort(), {}, rec, factory, &group);
+    StreamListener s(group.LoopAt(0), LoopbackAnyPort(), {}, rec, factory, &group);
     s.Stop();
 }
 
@@ -374,13 +374,13 @@ void TestDestructorReleasesPort()
     CHECK(group.Start() == 0);
     Endpoint ep = LoopbackAnyPort();
     {
-        StreamServer s(group.LoopAt(0), ep, {}, rec, factory, &group);
+        StreamListener s(group.LoopAt(0), ep, {}, rec, factory, &group);
         CHECK(s.Start() == 0);
         ep = s.endpoint();
         CHECK(TryConnect(ep) == 0);
     }
     CHECK(TryConnect(ep) != 0);
-    StreamServer again(group.LoopAt(0), ep, {}, rec, factory, &group);
+    StreamListener again(group.LoopAt(0), ep, {}, rec, factory, &group);
     CHECK(again.Start() == 0);
 }
 
@@ -393,7 +393,7 @@ void TestDestroyServerInsideCallback()
     LengthPrefixCodecFactory factory;
     EventLoopGroup group({1, 8}); // 单 loop：连接与 Acceptor 在同一个 loop 上，回调就在 Acceptor 所在的线程里
     CHECK(group.Start() == 0);
-    auto server = std::make_unique<StreamServer>(group.LoopAt(0), LoopbackAnyPort(), StreamServerOptions{}, rec, factory, &group);
+    auto server = std::make_unique<StreamListener>(group.LoopAt(0), LoopbackAnyPort(), StreamServerOptions{}, rec, factory, &group);
     CHECK(server->Start() == 0);
     const Endpoint ep = server->endpoint();
     std::atomic<bool> destroyed{false};
@@ -443,9 +443,6 @@ void TestOptionsReachConnections()
 
 // ---- 统计 ----
 
-// 接口：StreamServer 是 INetServer；NetModule 与业务经 INetServer 统一持有各种服务端。
-static_assert(std::is_base_of_v<INetServer, StreamServer>);
-
 // UDP 是数据报端点，字节流的服务端不收它：Start 返回 EPROTONOSUPPORT，不会悄悄建一个 TCP 监听
 // （地址写法与 TCP 相同，不拦住的话 "udp://1.2.3.4:80" 会变成 1.2.3.4:80 的 TCP 监听）。
 // 这个检查先于 workers 的状态检查，workers 没起来也不是编程错误。
@@ -459,7 +456,7 @@ void TestDatagramEndpointIsRejected()
     EventLoopOptions bo;
     bo.driven_by_caller = true;
     CHECK(base.Init(bo) == 0);
-    StreamServer s(base, *Endpoint::Udp("127.0.0.1", 0), {}, rec, factory, &workers);
+    StreamListener s(base, *Endpoint::Udp("127.0.0.1", 0), {}, rec, factory, &workers);
     CHECK(s.Start() == EPROTONOSUPPORT); // workers 还没 Start
     CHECK(workers.Start() == 0);
     CHECK(s.Start() == EPROTONOSUPPORT);

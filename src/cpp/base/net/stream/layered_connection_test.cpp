@@ -26,8 +26,8 @@
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/stream/stream_client.h"
-#include "base/net/stream/stream_server.h"
+#include "base/net/stream/internal/stream_dialer.h"
+#include "base/net/stream/internal/stream_listener.h"
 #include "base/net/testing/fake_layer_test_util.h"
 #include "base/net/testing/hello_codec_test_util.h"
 #include "base/net/testing/net_test_util.h"
@@ -73,7 +73,7 @@ struct LServer
     std::shared_ptr<FakeLayerFactory> layer;
     FrameCodecFactory codec;
     StartedGroup group;
-    StreamServer server;
+    StreamListener server;
 };
 
 struct LClient
@@ -317,7 +317,7 @@ void TestGracefulCloseFlushesPayloadAndLayerShutdownBytes()
     StartedGroup group({1, 64});
     StreamServerOptions options;
     options.tls = std::make_shared<GrowingFactory>();
-    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), std::move(options), rec, codec, &group);
+    StreamListener server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), std::move(options), rec, codec, &group);
     rec.on_message = [](IConnection& c, std::string_view)
     {
         std::string source(20000, 'a');
@@ -492,7 +492,7 @@ void TestLayeredClientEchoes()
     LServer s;
     LClient cl;
     {
-        StreamClient c(cl.group.LoopAt(0), s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, cl.codec);
+        StreamDialer c(cl.group.LoopAt(0), s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, cl.codec);
         CHECK(c.Start() == 0);
         cl.rec.WaitConnected(0);
         CHECK(c.Send(Buf("ping")) == SendResult::Ok);
@@ -522,7 +522,7 @@ void TestLayeredClientHandshakeFailureBacksOff()
         fails.emplace_back(e, retry);
     };
     {
-        StreamClient c(cl.group.LoopAt(0), s.server.endpoint(), std::move(co), ReconnectPolicy{40ms, 400ms, 2.0, 0.0}, cl.rec, cl.codec);
+        StreamDialer c(cl.group.LoopAt(0), s.server.endpoint(), std::move(co), ReconnectPolicy{40ms, 400ms, 2.0, 0.0}, cl.rec, cl.codec);
         CHECK(c.Start() == 0);
         CHECK(WaitUntil(
             [&]
@@ -586,7 +586,7 @@ void TestClientLayerAndCodecHandshakeEndToEnd()
     LServer s(FakeLayerMode::Normal, 0, HelloCodecFactory(true, HelloMode::Normal));
     LClient cl(HelloCodecFactory(false, HelloMode::Normal));
     {
-        StreamClient c(cl.group.LoopAt(0), s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, cl.codec);
+        StreamDialer c(cl.group.LoopAt(0), s.server.endpoint(), cl.Options(), FastPolicy(), cl.rec, cl.codec);
         CHECK(c.Start() == 0);
         cl.rec.WaitConnected(0);
         s.rec.WaitConnected(0);
@@ -660,7 +660,7 @@ void TestEncodesPayloadUsesIdentityLayerAndLeavesOriginalAlone()
     EventRecorder rec;
     MaskCodecFactory codec;
     StartedGroup group({1, 64});
-    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, rec, codec, &group);
+    StreamListener server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), {}, rec, codec, &group);
     CHECK(server.Start() == 0);
     std::atomic<int> original_state{0}; // 0 = 回调还没检查完，1 = 原件没被动，2 = 原件被改了
     rec.on_message = [&](IConnection& c, std::string_view sv)
@@ -709,13 +709,13 @@ void TestLayerOnUdsIsRejected()
     {
         StreamServerOptions so;
         so.tls = layer;
-        StreamServer server(group.LoopAt(0), dir.Unix("s.sock"), std::move(so), rec, codec, &group);
+        StreamListener server(group.LoopAt(0), dir.Unix("s.sock"), std::move(so), rec, codec, &group);
         CHECK(server.Start() == EPROTONOSUPPORT);
     }
     {
         StreamClientOptions co;
         co.tls = layer;
-        StreamClient client(group.LoopAt(0), dir.Unix("c.sock"), std::move(co), FastPolicy(), rec, codec);
+        StreamDialer client(group.LoopAt(0), dir.Unix("c.sock"), std::move(co), FastPolicy(), rec, codec);
         CHECK(client.Start() == EPROTONOSUPPORT);
     }
     CHECK(layer->counters.created == 0);

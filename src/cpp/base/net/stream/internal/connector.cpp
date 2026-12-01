@@ -75,7 +75,7 @@ void Connector::Start()
 {
     loop_.AssertInLoopThread();
     if (running_)
-        LOG_FATAL("StreamClient::Start 在 Running 状态下重复调用 endpoint={}", endpoint_.ToString());
+        LOG_FATAL("StreamDialer::Start 在 Running 状态下重复调用 endpoint={}", endpoint_.ToString());
     running_ = true;
     backoff_.Reset();
     if (awaiting_closed_.load(std::memory_order_relaxed))
@@ -121,7 +121,7 @@ void Connector::Stop()
     if (!running_)
         return;
     Detach();
-    // 先清句柄：之后 StreamClient::Send 得到 Closed。连接在 OnClosed 回调时才真正销毁，期间不能开始新的尝试。
+    // 先清句柄：之后 StreamDialer::Send 得到 Closed。连接在 OnClosed 回调时才真正销毁，期间不能开始新的尝试。
     if (const std::uint64_t raw = handle_.exchange(0, std::memory_order_acq_rel); raw != 0)
     {
         const ConnectionHandle h(raw);
@@ -239,7 +239,7 @@ void Connector::OnSocketConnected(UniqueFd fd)
 void Connector::OnEstablished(IConnection& c)
 {
     handshaking_handle_ = {};
-    // 句柄先于 OnConnected 发布：OnConnected 里就能经 StreamClient::Send 发数据。
+    // 句柄先于 OnConnected 发布：OnConnected 里就能经 StreamDialer::Send 发数据。
     handle_.store(c.handle().raw(), std::memory_order_release);
     phase_ = Phase::Connected;
     backoff_.Reset();
@@ -298,7 +298,7 @@ bool Connector::AfterConnectionGone()
     if (!running_)
     {
         // Stop / 停机：不重连，此后本 client 不再有任何回调。
-        // 清 awaiting_closed_ 必须是这里最后一步：StreamClient 的析构等的就是它，清了之后本对象随时可能被销毁；
+        // 清 awaiting_closed_ 必须是这里最后一步：StreamDialer 的析构等的就是它，清了之后本对象随时可能被销毁；
         // 也必须在用户的 OnClosed 返回之后，否则析构会和还在执行的用户回调赛跑。
         awaiting_closed_.store(false, std::memory_order_release);
         return true;

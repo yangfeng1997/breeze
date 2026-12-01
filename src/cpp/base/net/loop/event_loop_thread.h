@@ -1,6 +1,6 @@
 // 在独立线程上跑一个 EventLoop：测试与 bench 的装配用。将来由 EventLoopGroup（拥有 N 个 loop 与线程）取代。
 //
-// 用法：先 Init，在 loop 线程开始运行之前（装配阶段）创建 Acceptor / StreamServer 并 Start，再 Start() 起线程。
+// 用法：先 Init，在 loop 线程开始运行之前（装配阶段）创建 Acceptor / TcpServer 并 Start，再 Start() 起线程。
 
 #pragma once
 

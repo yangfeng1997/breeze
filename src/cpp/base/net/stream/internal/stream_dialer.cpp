@@ -1,4 +1,4 @@
-#include "base/net/stream/stream_client.h"
+#include "base/net/stream/internal/stream_dialer.h"
 
 #include <cerrno>
 #include <chrono>
@@ -15,7 +15,7 @@
 namespace breeze
 {
 
-struct StreamClient::Impl
+struct StreamDialer::Impl
 {
     Impl(LoopSource s, StreamClientOptions o, ReconnectPolicy p, IConnectionHandler& h, FrameCodecFactory f)
         : src(s)
@@ -41,9 +41,9 @@ struct StreamClient::Impl
     void StopOnLoop();
 };
 
-void StreamClient::Impl::StartOnLoop()
+void StreamDialer::Impl::StartOnLoop()
 {
-    if (hook == 0) // 停机时 loop 自己停掉重连：group 不认识 StreamClient，只认钩子
+    if (hook == 0) // 停机时 loop 自己停掉重连：group 不认识 StreamDialer，只认钩子
     {
         hook = loop->AddShutdownHook(
             [this]
@@ -55,12 +55,12 @@ void StreamClient::Impl::StartOnLoop()
     connector->Start();
 }
 
-void StreamClient::Impl::StopOnLoop()
+void StreamDialer::Impl::StopOnLoop()
 {
     connector->Stop();
 }
 
-StreamClient::StreamClient(EventLoop& loop,
+StreamDialer::StreamDialer(EventLoop& loop,
                            const Endpoint& endpoint,
                            StreamClientOptions options,
                            ReconnectPolicy policy,
@@ -71,7 +71,7 @@ StreamClient::StreamClient(EventLoop& loop,
 {
 }
 
-StreamClient::~StreamClient()
+StreamDialer::~StreamDialer()
 {
     Impl& m = *impl_;
     if (m.connector == nullptr || !m.src.Running())
@@ -112,7 +112,7 @@ StreamClient::~StreamClient()
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
-int StreamClient::Start()
+int StreamDialer::Start()
 {
     Impl& m = *impl_;
     if (endpoint_.kind() == Endpoint::Kind::Udp)
@@ -133,7 +133,7 @@ int StreamClient::Start()
     return 0;
 }
 
-void StreamClient::Stop()
+void StreamDialer::Stop()
 {
     Impl& m = *impl_;
     if (m.connector == nullptr)
@@ -141,12 +141,12 @@ void StreamClient::Stop()
     m.loop->Post([impl = impl_] { impl->StopOnLoop(); });
 }
 
-ConnectionHandle StreamClient::handle() const noexcept
+ConnectionHandle StreamDialer::handle() const noexcept
 {
     return ConnectionHandle(impl_->handle.load(std::memory_order_acquire));
 }
 
-SendResult StreamClient::Send(SharedBuffer payload)
+SendResult StreamDialer::Send(SharedBuffer payload)
 {
     const ConnectionHandle h = handle();
     if (!h.valid())

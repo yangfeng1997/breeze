@@ -2,7 +2,7 @@
 //
 // 状态 Idle → Running → Stopping → Stopped，各转换只发生一次：Start 只能在 Idle 调用，Shutdown 之后不能再 Start
 // （编程错误，LOG_FATAL）。Start / Shutdown 由同一个线程（通常是 main）调用，不并发。
-// Stopping 只在 Shutdown 执行期间：running() 已是 false（拒绝新的 StreamServer / StreamClient Start），loop 仍在跑。
+// Stopping 只在 Shutdown 执行期间：running() 已是 false（拒绝新的服务端 / 客户端 Start），loop 仍在跑。
 //
 // 谁创建 IO 线程，谁在 Shutdown / 析构里 join。析构只做兜底：没 Shutdown 过就直接停（不排空）。
 
@@ -41,7 +41,7 @@ public:
     // 失败时已回滚：已起的线程全部 join，已开的 fd 全部关闭，注册表名额已归还。
     [[nodiscard]] int Start();
 
-    // 停机：拒绝新的 Start；各 loop 停掉自己的 Acceptor / Connector（StreamServer / StreamClient 经停机钩子），
+    // 停机：拒绝新的 Start；各 loop 停掉自己的 Acceptor / Connector（服务端 / 客户端经停机钩子），
     // 对所有连接 CloseGracefully，等连接表变空或到 deadline，到点强关；然后停 loop、join 线程。
     // 此间 OnClosed 照常在 IO 线程回调；返回后不再回调，本 group 的句柄 Send 返回 Closed。
     // framework/net 的 NetModule::Stop 在 App 主循环退出后调用它并排空业务事件。
@@ -54,7 +54,7 @@ public:
     NetStats GetStats() const;
 
     bool running() const noexcept { return state_.load(std::memory_order_acquire) == State::Running; }
-    // 已经在停机（Stopping）或已停机（Stopped）。StreamServer / StreamClient 的 Start 据此区分
+    // 已经在停机（Stopping）或已停机（Stopped）。服务端 / 客户端的 Start 据此区分
     // "group 没起来"（编程错误）与"group 正在 / 已经停了"（回调里 Start() 恰好撞上停机，返回 ESHUTDOWN 即可）。
     // 任意线程可读。
     // ---- loop 访问（muduo 的 EventLoopThreadPool::getAllLoops / getNextLoop）----

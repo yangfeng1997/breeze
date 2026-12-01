@@ -1,8 +1,8 @@
-// StreamClient / Connector：退避序列、收发与 fail-fast、断线立即 OnClosed 并重连、连接失败可观测、UDS sidecar 重启、
+// StreamDialer / Connector：退避序列、收发与 fail-fast、断线立即 OnClosed 并重连、连接失败可观测、UDS sidecar 重启、
 // connect_timeout（黑洞）、不可重试错误（回到 Idle，回调里 Start() 合法）、Stop / Start 语义、停机与析构。
 // 无测试框架依赖：失败即 abort。
 
-#include "base/net/stream/stream_client.h"
+#include "base/net/stream/internal/stream_dialer.h"
 
 #include <fcntl.h>
 #include <grp.h>
@@ -30,7 +30,7 @@
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/stream/internal/backoff.h"
-#include "base/net/stream/stream_server.h"
+#include "base/net/stream/internal/stream_listener.h"
 #include "base/net/testing/net_test_util.h"
 
 using namespace breeze;
@@ -69,10 +69,7 @@ private:
     std::vector<std::pair<int, bool>> v_;
 };
 
-// 接口：StreamClient 是 INetClient。
-static_assert(std::is_base_of_v<INetClient, StreamClient>);
-
-// 服务端：group + 回显的 StreamServer。可以在固定端点上反复建起、销毁，模拟对端重启。
+// 服务端：group + 回显的 StreamListener。可以在固定端点上反复建起、销毁，模拟对端重启。
 struct EchoServer
 {
     explicit EchoServer(const Endpoint& ep, bool echo = true, std::uint32_t loops = 1)
@@ -87,7 +84,7 @@ struct EchoServer
     EventRecorder rec;
     LengthPrefixCodecFactory factory;
     StartedGroup group;
-    StreamServer server;
+    StreamListener server;
 };
 
 // 客户端一侧的 group 与 handler。
@@ -189,7 +186,7 @@ void TestDatagramEndpointIsRejected()
 {
     const LeakCheck leak;
     ClientSide cs;
-    StreamClient c(cs.group.LoopAt(0), *Endpoint::Udp("127.0.0.1", 9), {}, ReconnectPolicy{}, cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), *Endpoint::Udp("127.0.0.1", 9), {}, ReconnectPolicy{}, cs.rec, cs.factory);
     CHECK(c.Start() == EPROTONOSUPPORT);
     CHECK(c.endpoint().kind() == Endpoint::Kind::Udp);
     CHECK(!c.handle().valid() && c.Send(Buf("x")) == SendResult::Closed); // 没有任何连接尝试
@@ -204,11 +201,11 @@ void TestInvalidOptionsReturnEinval()
     {
         StreamClientOptions co;
         co.connect_timeout = 0ms;
-        StreamClient c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
+        StreamDialer c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == EINVAL);
     }
     {
-        StreamClient c(cs.group.LoopAt(0), ep, {}, ReconnectPolicy{0ms, 100ms, 2.0, 0.0}, cs.rec, cs.factory);
+        StreamDialer c(cs.group.LoopAt(0), ep, {}, ReconnectPolicy{0ms, 100ms, 2.0, 0.0}, cs.rec, cs.factory);
         CHECK(c.Start() == EINVAL);
     }
 }
@@ -222,7 +219,7 @@ void TestSendBeforeConnectedIsClosed()
     FailureLog fl;
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(cs.group.LoopAt(0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
     CHECK(c.Send(Buf("x")) == SendResult::Closed); // 从未 Start
     CHECK(c.handle().raw() == 0 && !c.handle().valid());
     CHECK(c.Start() == 0);
@@ -237,7 +234,7 @@ void TestConnectSendReceive(const Endpoint& ep)
     const LeakCheck leak;
     EchoServer srv(ep);
     ClientSide cs;
-    StreamClient c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
     CHECK(c.Start() == 0);
     const ConnectionHandle h = cs.rec.WaitConnected(0);
     CHECK(h.valid() && c.handle() == h);
@@ -247,7 +244,7 @@ void TestConnectSendReceive(const Endpoint& ep)
     CHECK(cs.rec.payloads()[0] == "hello");
     CHECK(cs.group.GetStats().connected == 1);
 
-    // 可以直接用句柄，也可以用 StreamClient::Send；两者等价
+    // 可以直接用句柄，也可以用 StreamDialer::Send；两者等价
     CHECK(h.Send(Buf("again")) == SendResult::Ok);
     CHECK(cs.rec.WaitMessages(2));
     c.Stop();
@@ -264,7 +261,7 @@ void TestReconnectAfterPeerCloses()
     srv.rec.on_message = [](IConnection& c, std::string_view) { c.Close(); };
     std::atomic<int> send_after_closed_in_callback{-1}; // 被钩子引用：要比 cs 活得久（IO 线程到 cs 析构才停）
     ClientSide cs;
-    StreamClient c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
     cs.rec.on_closed = [&](IConnection&, CloseReason)
     {
         // 断开立即 OnClosed：回调里句柄已清，Send 立即 Closed
@@ -295,7 +292,7 @@ void TestDestroyClientInsideCallback()
     const LeakCheck leak;
     EchoServer srv(*Endpoint::Tcp("127.0.0.1", 0));
     ClientSide cs;
-    auto c = std::make_unique<StreamClient>(cs.group.LoopAt(0), srv.server.endpoint(), StreamClientOptions{}, FastPolicy(), cs.rec, cs.factory);
+    auto c = std::make_unique<StreamDialer>(cs.group.LoopAt(0), srv.server.endpoint(), StreamClientOptions{}, FastPolicy(), cs.rec, cs.factory);
     std::atomic<bool> destroyed{false};
     cs.rec.on_message = [&](IConnection&, std::string_view)
     {
@@ -320,7 +317,7 @@ void TestConnectFailureObservableThenConnects()
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
     const Endpoint ep = FreeTcpEndpoint();
-    StreamClient c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
     CHECK(c.Start() == 0);
     CHECK(WaitUntil([&] { return fl.size() >= 3; }));
     for (const auto& [err, retry] : fl.all())
@@ -349,7 +346,7 @@ void TestUdsSidecarRestart()
     FailureLog fl;
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
 
     auto srv = std::make_unique<EchoServer>(ep);
     CHECK(c.Start() == 0);
@@ -435,7 +432,7 @@ void TestConnectTimeout()
     StreamClientOptions co;
     co.connect_timeout = 150ms;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(cs.group.LoopAt(0), hole.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), hole.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
     const auto t0 = std::chrono::steady_clock::now();
     CHECK(c.Start() == 0);
     CHECK(WaitUntil([&] { return fl.size() >= 2; }, 5s));
@@ -455,7 +452,7 @@ void TestStopClosesConnectionOnceAndSilences()
     FailureLog fl;
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(cs.group.LoopAt(0), srv.server.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), srv.server.endpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
     c.Stop(); // Idle：空操作
     CHECK(c.Start() == 0);
     const ConnectionHandle h = cs.rec.WaitConnected(0);
@@ -482,7 +479,7 @@ void TestStopDuringBackoffCancelsRetry()
     FailureLog fl;
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(cs.group.LoopAt(0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
     CHECK(c.Start() == 0);
     CHECK(WaitUntil([&] { return fl.size() >= 2; }));
     c.Stop();
@@ -501,7 +498,7 @@ void TestStopThenStartNeverOverlaps(const Endpoint& ep)
     std::mutex mu;         // 被钩子引用：要比 cs 活得久（cs 的 IO 线程析构时才停）
     std::vector<char> log; // 全局事件顺序：C = OnConnected，X = OnClosed
     ClientSide cs;
-    StreamClient c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
     cs.rec.on_connected = [&](IConnection&)
     {
         const std::lock_guard lk(mu);
@@ -554,7 +551,7 @@ int RunFatalErrorChild(const char* path)
     ClientSide cs;
     std::atomic<int> calls{0};
     std::atomic<bool> bad{false};
-    std::atomic<StreamClient*> self{nullptr};
+    std::atomic<StreamDialer*> self{nullptr};
     StreamClientOptions co;
     co.on_connect_failed = [&](int err, bool retry) noexcept
     {
@@ -563,7 +560,7 @@ int RunFatalErrorChild(const char* path)
         if (calls.fetch_add(1) == 0)
             CHECK(self.load()->Start() == 0); // 状态已回到 Idle：回调里直接 Start() 合法
     };
-    StreamClient c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
+    StreamDialer c(cs.group.LoopAt(0), ep, std::move(co), FastPolicy(), cs.rec, cs.factory);
     self = &c;
     CHECK(c.Start() == 0);
     CHECK(WaitUntil([&] { return calls.load() >= 2; }));
@@ -618,7 +615,7 @@ void TestGroupShutdownStopsClient()
     CHECK(group.Start() == 0);
     StreamClientOptions co;
     co.on_connect_failed = fl.Fn();
-    StreamClient c(group.LoopAt(0), srv.server.endpoint(), std::move(co), FastPolicy(), rec, factory);
+    StreamDialer c(group.LoopAt(0), srv.server.endpoint(), std::move(co), FastPolicy(), rec, factory);
     CHECK(c.Start() == 0);
     rec.WaitConnected(0);
 
@@ -640,7 +637,7 @@ void TestDestructorWhileConnected()
     EchoServer srv(*Endpoint::Tcp("127.0.0.1", 0));
     ClientSide cs;
     {
-        StreamClient c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
+        StreamDialer c(cs.group.LoopAt(0), srv.server.endpoint(), {}, FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         cs.rec.WaitConnected(0);
     }
@@ -658,7 +655,7 @@ void TestDestructorWhileRetrying()
     {
         StreamClientOptions co;
         co.on_connect_failed = fl.Fn();
-        StreamClient c(cs.group.LoopAt(0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
+        StreamDialer c(cs.group.LoopAt(0), FreeTcpEndpoint(), std::move(co), FastPolicy(), cs.rec, cs.factory);
         CHECK(c.Start() == 0);
         CHECK(WaitUntil([&] { return fl.size() >= 1; }));
     }

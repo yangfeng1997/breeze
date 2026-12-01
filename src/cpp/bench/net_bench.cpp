@@ -4,7 +4,7 @@
 //   raw    裸 epoll echo：性能上限，没有任何抽象
 //   raw-iov  诊断用：同 raw，但系统调用形状与 breeze 相同（readv 2 个 iovec + sendmsg 2 个 iovec）
 //   muduo  muduo 的 TcpServer echo（只支持 TCP）
-//   breeze 本库的 IConnectionHandler 直接回调（单 loop 的 StreamServer + LengthPrefixCodec），echo 用视图版 Send，不拷贝（与 muduo
+//   breeze 本库的 IConnectionHandler 直接回调（单 loop 的 StreamListener + LengthPrefixCodec），echo 用视图版 Send，不拷贝（与 muduo
 //   同一方案） breeze-copy  同 breeze，但 echo 先拷成 SharedBuffer 再发（旧写法，留作参照） breeze-fixed  诊断用：同
 //   breeze，但回复预先建好的固定 payload（不分配、不拷贝），用来把框架开销与 echo 里的拷贝分开
 //   breeze-mainloop  本库 + framework/net（§9 第 4 组）：真实的 App::Run 主循环 + NetModule（1 个 IO 线程），IO
@@ -27,11 +27,11 @@
 //   不显式 bind：本机内核上 bind(端口 0) 每次约 10ms 且随数量线性变慢，只 connect 让内核自动绑定则是瞬时的
 //   （临时端口范围约 28k，够 10k 连接）。丢包（回环上只在服务端接收缓冲溢出时才会）
 //   靠 100ms 无回包后重发（raw-udp）/ 驱动 KCP 重传（rudp）兜底。
-// TLS / WebSocket / wss（--transport tls|ws|wss，只支持 --impl breeze）：服务端是 production 的 StreamServer（1 个 IO
+// TLS / WebSocket / wss（--transport tls|ws|wss，只支持 --impl breeze）：服务端是 production 的 StreamListener（1 个 IO
 // 线程）
-// + TLS 层 / WebSocket codec；客户端是本库的 StreamClient（每条连接一个，回包在 IO 线程里直接发下一条）。
+// + TLS 层 / WebSocket codec；客户端是本库的 StreamDialer（每条连接一个，回包在 IO 线程里直接发下一条）。
 // 证书在进程内现造（ECDSA P-256，主机名 server.test），客户端验同一个 CA。数字里含 TLS 记录层 / WebSocket 分帧 +
-// StreamServer 组管理的成本，与 breeze（单 loop 的 StreamServer + LengthPrefix）对照看。这三种传输不支持 --mem-probe
+// StreamListener 组管理的成本，与 breeze（单 loop 的 StreamListener + LengthPrefix）对照看。这三种传输不支持 --mem-probe
 // （每条服务端 TLS 连接的内存见 tls_layer_test 的 TestIdleServerLayerMemory）。
 // 内存探测：--mem-probe N（--impl 任意）：建 N 条空闲连接，报告服务端进程 RSS 的增量 / N（见 MemProbe）。
 //
@@ -91,8 +91,8 @@
 #include "base/net/rudp/rudp_server.h"
 #include "base/net/socket/socket_address.h"
 #include "base/net/stream/internal/stream_socket.h"
-#include "base/net/stream/stream_client.h"
-#include "base/net/stream/stream_server.h"
+#include "base/net/stream/internal/stream_dialer.h"
+#include "base/net/stream/internal/stream_listener.h"
 #include "base/net/tcp/tcp_socket.h"
 #if !defined(BREEZE_BENCH_NO_TLS)
 #include "base/net/testing/tls_test_util.h"
@@ -444,7 +444,7 @@ private:
     std::thread thread_;
 };
 
-// 本库：单 loop 的 StreamServer + LengthPrefixCodec，回调里用视图版 Send 把 payload 直接从读缓冲写回——不分配、不拷贝，
+// 本库：单 loop 的 StreamListener + LengthPrefixCodec，回调里用视图版 Send 把 payload 直接从读缓冲写回——不分配、不拷贝，
 // 与 muduo 的 echo（send(Buffer*) 直接交换数据）是同一方案。
 class BenchHandler final : public IConnectionHandler
 {
@@ -499,7 +499,7 @@ public:
     Endpoint Start(const Endpoint& ep, int cpu) override
     {
         factory_ = std::make_unique<LengthPrefixCodecFactory>(1024 * 1024);
-        srv_ = std::make_unique<StreamServer>(lt_.loop, ep, StreamServerOptions{}, *handler_, *factory_);
+        srv_ = std::make_unique<StreamListener>(lt_.loop, ep, StreamServerOptions{}, *handler_, *factory_);
         REQUIRE(srv_->Start() == 0);
         lt_.Start();
         if (cpu >= 0)
@@ -513,20 +513,20 @@ public:
 
 private:
     std::unique_ptr<IConnectionHandler> handler_;
-    EventLoopThread lt_{DrivenTableOptions()}; // 连接表要装得下全部连接；driven_by_caller：StreamServer(EventLoop&) 要求
+    EventLoopThread lt_{DrivenTableOptions()}; // 连接表要装得下全部连接；driven_by_caller：StreamListener(EventLoop&) 要求
     std::unique_ptr<LengthPrefixCodecFactory> factory_;
-    std::unique_ptr<StreamServer> srv_;
+    std::unique_ptr<StreamListener> srv_;
 };
 
 #if !defined(BREEZE_BENCH_NO_TLS)
 // ---- TLS / WebSocket / wss（--transport tls|ws|wss）----
 //
-// 与 breeze 的单 loop StreamServer 不同，这几种传输走 group 版的 StreamServer（1 个 IO 线程）：
+// 与 breeze 的单 loop StreamListener 不同，这几种传输走 group 版的 StreamListener（1 个 IO 线程）：
 //   tls   TLS 层 + LengthPrefixCodec（线格式与 tcp 相同）
 //   ws    WebSocket codec（一条消息一帧，不分片）
 //   wss   TLS + WebSocket codec
 // 服务端证书在进程内现造（与 tls_layer_test 同一套 CA，ECDSA P-256，主机名 server.test）；客户端信任同一个 CA
-// 并校验证书。 数字里包含 TLS 记录层 / WebSocket 分帧 + StreamServer 组管理的成本，不是 raw 基线；与 breeze
+// 并校验证书。 数字里包含 TLS 记录层 / WebSocket 分帧 + StreamListener 组管理的成本，不是 raw 基线；与 breeze
 // 的差就是这一层。
 
 struct BenchPki
@@ -598,7 +598,7 @@ public:
         StreamServerOptions so;
         so.connection.high_water_mark = 64u << 20;
         so.tls = tls_ctx_;
-        server_ = std::make_unique<StreamServer>(group_->LoopAt(0), ep, std::move(so), *handler_, std::move(factory), group_.get());
+        server_ = std::make_unique<StreamListener>(group_->LoopAt(0), ep, std::move(so), *handler_, std::move(factory), group_.get());
         REQUIRE(group_->Start() == 0);
         REQUIRE(server_->Start() == 0);
         // IO 线程的 pthread 句柄：绑核与读它的 CPU 时间要用（EventLoop 不暴露句柄，从 loop 线程里取）。
@@ -631,7 +631,7 @@ private:
     std::shared_ptr<const IStreamLayerFactory> tls_ctx_;
     std::unique_ptr<PongHandler> handler_;
     std::unique_ptr<EventLoopGroup> group_;
-    std::unique_ptr<StreamServer> server_;
+    std::unique_ptr<StreamListener> server_;
     pthread_t thread_{};
 };
 
@@ -1307,7 +1307,7 @@ private:
 };
 
 #if !defined(BREEZE_BENCH_NO_TLS)
-// tls / ws / wss 的压测客户端：每条连接一个本库 StreamClient（同一个 EventLoopGroup 的 1 个 IO 线程），
+// tls / ws / wss 的压测客户端：每条连接一个本库 StreamDialer（同一个 EventLoopGroup 的 1 个 IO 线程），
 // 回包在 IO 线程回调里直接发下一条（闭环），延迟从发出到收到完整消息。不用 raw 客户端：TLS / WebSocket 必须由库来分帧。
 class SecureWorker final : public WorkerBase
 {
@@ -1355,7 +1355,7 @@ public:
             StreamClientOptions co;
             co.connection.high_water_mark = 64u << 20;
             co.tls = tls_ctx_;
-            clients_.push_back(std::make_unique<StreamClient>(
+            clients_.push_back(std::make_unique<StreamDialer>(
                 group_->LoopAt(0), ep_, std::move(co), ReconnectPolicy{20ms, 500ms, 2.0, 0.0}, *handlers_.back(), factory));
             REQUIRE(clients_.back()->Start() == 0);
         }
@@ -1495,7 +1495,7 @@ private:
     std::shared_ptr<const IStreamLayerFactory> tls_ctx_;
     std::unique_ptr<EventLoopGroup> group_;
     std::vector<std::unique_ptr<Handler>> handlers_;
-    std::vector<std::unique_ptr<StreamClient>> clients_; // 在 group_ 之后声明：先销毁
+    std::vector<std::unique_ptr<StreamDialer>> clients_; // 在 group_ 之后声明：先销毁
     std::vector<ConnectionHandle> handles_;
     std::vector<ConnState> conns_state_;
     EventLoop* loop_ = nullptr;
@@ -2019,7 +2019,7 @@ int MemProbe(const BenchOptions& o, const Endpoint& ep, EchoServer& server, bool
 
 // ---- 重连风暴（--storm N）----
 //
-// 量"跨 loop accept"这条路径占的比例：服务端是 production 的 StreamServer（g_io_threads 个 loop，accept 在 loop 0，
+// 量"跨 loop accept"这条路径占的比例：服务端是 production 的 StreamListener（g_io_threads 个 loop，accept 在 loop 0，
 // 连接按"最少的 loop"分给各 loop，非本 loop 的经 EventLoop::Post 投递一个带 UniqueFd + PeerInfo 的闭包）；
 // N 个客户端线程不停 connect → 立刻以 RST 断开（SO_LINGER 0，不留 TIME_WAIT，本机临时端口只有 4096 个）。
 // 输出每次 accept 服务端所有 IO 线程合计的 CPU 微秒，以及同一个闭包（同样的捕获、同样的 move_only_function 与
@@ -2061,7 +2061,7 @@ int Storm(const BenchOptions& o)
     EventLoopGroup group({static_cast<std::uint32_t>(g_io_threads), 65536});
     StreamServerOptions so;
     so.backlog = 4096;
-    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), std::move(so), handler, factory, &group);
+    StreamListener server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), std::move(so), handler, factory, &group);
     REQUIRE(group.Start() == 0);
     REQUIRE(server.Start() == 0);
     const std::uint16_t port = server.endpoint().port();

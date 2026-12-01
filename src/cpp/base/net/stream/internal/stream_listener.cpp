@@ -1,4 +1,4 @@
-#include "base/net/stream/stream_server.h"
+#include "base/net/stream/internal/stream_listener.h"
 
 #include <cerrno>
 #include <chrono>
@@ -16,7 +16,7 @@
 namespace breeze
 {
 
-struct StreamServer::Impl
+struct StreamListener::Impl
 {
     Impl(LoopSource s, Endpoint ep, StreamServerOptions o, IConnectionHandler& h, FrameCodecFactory f)
         : src(s)
@@ -49,22 +49,22 @@ struct StreamServer::Impl
     bool ShouldLogReject();
 };
 
-void StreamServer::Impl::AttachOnLoop()
+void StreamListener::Impl::AttachOnLoop()
 {
     if (stopped)
         return;
     if (const int e = acceptor->Attach(); e != 0)
     {
         // 登记失败是可恢复的资源耗尽（ENOSPC / ENOMEM）；bind / listen 已经成功，这里没有调用方可以返回错误，记日志并收尾。
-        LOG_ERROR("StreamServer 登记监听 fd 失败 endpoint={} errno={}", acceptor->endpoint().ToString(), e);
+        LOG_ERROR("StreamListener 登记监听 fd 失败 endpoint={} errno={}", acceptor->endpoint().ToString(), e);
         acceptor->Stop();
         return;
     }
-    // 停机时 loop 自己停掉 accept：loop / group 不认识 StreamServer，只认钩子。
+    // 停机时 loop 自己停掉 accept：loop / group 不认识 StreamListener，只认钩子。
     hook = loop->AddShutdownHook([this] { StopOnLoop(); });
 }
 
-void StreamServer::Impl::StopOnLoop()
+void StreamListener::Impl::StopOnLoop()
 {
     stopped = true;
     if (acceptor)
@@ -76,7 +76,7 @@ void StreamServer::Impl::StopOnLoop()
     }
 }
 
-bool StreamServer::Impl::ShouldLogReject()
+bool StreamListener::Impl::ShouldLogReject()
 {
     const auto now = EventLoop::Clock::now();
     if (now - last_reject_log < std::chrono::seconds(1))
@@ -89,7 +89,7 @@ bool StreamServer::Impl::ShouldLogReject()
 }
 
 // 在 accept 所在 loop 的线程上：过滤 → 选 loop 并预留名额 → 交给目标 loop。
-void StreamServer::Impl::OnAccept(UniqueFd fd, std::optional<Endpoint> peer)
+void StreamListener::Impl::OnAccept(UniqueFd fd, std::optional<Endpoint> peer)
 {
     PeerInfo info;
     info.endpoint = std::move(peer);
@@ -126,7 +126,7 @@ void StreamServer::Impl::OnAccept(UniqueFd fd, std::optional<Endpoint> peer)
 }
 
 // 在目标 loop 的线程上建连接。codec 也在这里创建：FrameCodecFactory 本来就要求线程安全。
-void StreamServer::Impl::Adopt(EventLoop& target, UniqueFd fd, PeerInfo info)
+void StreamListener::Impl::Adopt(EventLoop& target, UniqueFd fd, PeerInfo info)
 {
     if (!target.accepting())
     {
@@ -147,7 +147,7 @@ void StreamServer::Impl::Adopt(EventLoop& target, UniqueFd fd, PeerInfo info)
         LoopStats::Bump(target.stats().rejected_resource); // epoll 登记失败：Establish 已记日志，只关了这一条
 }
 
-StreamServer::StreamServer(EventLoop& base,
+StreamListener::StreamListener(EventLoop& base,
                            const Endpoint& endpoint,
                            StreamServerOptions options,
                            IConnectionHandler& handler,
@@ -158,7 +158,7 @@ StreamServer::StreamServer(EventLoop& base,
 {
 }
 
-StreamServer::~StreamServer()
+StreamListener::~StreamListener()
 {
     Impl& m = *impl_;
     if (m.loop == nullptr || !m.src.Running())
@@ -180,7 +180,7 @@ StreamServer::~StreamServer()
         });
 }
 
-int StreamServer::Start()
+int StreamListener::Start()
 {
     Impl& m = *impl_;
     if (m.endpoint.kind() == Endpoint::Kind::Udp)
@@ -191,10 +191,10 @@ int StreamServer::Start()
     {
         if (m.src.Stopping())
             return ESHUTDOWN; // loop / workers 正在 / 已经停机
-        LOG_FATAL("StreamServer::Start 之前 workers（EventLoopGroup）必须已 Start() 成功 endpoint={}", m.endpoint.ToString());
+        LOG_FATAL("StreamListener::Start 之前 workers（EventLoopGroup）必须已 Start() 成功 endpoint={}", m.endpoint.ToString());
     }
     if (m.acceptor)
-        LOG_FATAL("StreamServer 重复 Start endpoint={}", m.endpoint.ToString());
+        LOG_FATAL("StreamListener 重复 Start endpoint={}", m.endpoint.ToString());
 
     m.loop = &m.src.ControlLoop();
     m.acceptor = std::make_unique<Acceptor>(*m.loop,
@@ -213,7 +213,7 @@ int StreamServer::Start()
     return 0;
 }
 
-void StreamServer::Stop()
+void StreamListener::Stop()
 {
     Impl& m = *impl_;
     if (m.loop == nullptr)

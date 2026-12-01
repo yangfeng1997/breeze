@@ -11,7 +11,7 @@
 // - 连通之后每 ping_interval 发一个心跳（服务端回应），所以两端的 idle_timeout 都可以放心打开；
 //   ICMP 错误不关会话（偶发的不可达不该断线），断线靠服务端的 Close、idle_timeout 与 KCP 链路判死。
 //
-// 一个对象一个服务端，固定在第一次 Start() 时选定的一个 loop 上，自己不建线程。生命周期同 StreamClient：
+// 一个对象一个服务端，固定在第一次 Start() 时选定的一个 loop 上，自己不建线程。生命周期同 TcpClient（见 stream/internal/stream_dialer.h）：
 // handler 只持引用，须比 EventLoopGroup::Shutdown 活得久；对象自己也须覆盖到 Shutdown 返回之后；
 // 析构时若 group 仍在运行，会先同步停掉并等连接回收（保险，不是用法）。
 

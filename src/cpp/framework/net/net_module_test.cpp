@@ -1,4 +1,4 @@
-// NetModule 挂进真实的 App：业务回调在 App 主循环线程上、Wake 的预算耗尽能续跑、StreamClient 经模块装配、
+// NetModule 挂进真实的 App：业务回调在 App 主循环线程上、Wake 的预算耗尽能续跑、StreamDialer 经模块装配、
 // Start 失败时自清理且 Run 返回带 endpoint 与 strerror 的错误、非法 endpoint /
 // 错误阶段的错误、配置驱动的选项、停机排空。 无测试框架依赖：失败即 abort。
 

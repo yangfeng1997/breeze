@@ -27,13 +27,13 @@ TcpServer::TcpServer(EventLoop& base,
                      IConnectionHandler& handler,
                      FrameCodecFactory factory,
                      EventLoopGroup* workers)
-    : StreamServer(base, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, std::move(factory), workers)
+    : listener_(base, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, std::move(factory), workers)
 {
 }
 
 TcpEndpoint TcpServer::local_endpoint() const
 {
-    // 基类的端点由构造时的 TcpEndpoint 而来，绑定后只是填上实际端口，种类不会变，所以转换一定成功。
+    // listener 的端点由构造时的 TcpEndpoint 而来，绑定后只是填上实际端口，种类不会变，所以转换一定成功。
     return *TcpEndpoint::From(endpoint());
 }
 

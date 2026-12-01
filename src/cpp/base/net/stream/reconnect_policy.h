@@ -1,4 +1,4 @@
-// StreamClient 的重连退避。设计见 docs/网络库设计.md §4.8。
+// StreamDialer 的重连退避。设计见 docs/网络库设计.md §4.8。
 
 #pragma once
 

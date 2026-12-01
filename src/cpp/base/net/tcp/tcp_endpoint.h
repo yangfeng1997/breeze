@@ -29,7 +29,7 @@ public:
     bool IsIPv6() const noexcept { return ep_.IsIPv6(); }
     std::string ToString() const { return ep_.ToString(); }
 
-    // 通用形式：PeerInfo、日志、StreamServer / StreamClient 基类都用它。
+    // 通用形式：PeerInfo、日志、StreamListener / StreamDialer 基类都用它。
     const Endpoint& endpoint() const noexcept { return ep_; }
 
     bool operator==(const TcpEndpoint&) const = default;

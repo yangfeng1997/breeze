@@ -1,4 +1,4 @@
-// 每连接的选项，建立时定下，每种传输都一样。StreamServer / StreamClient 的选项里有对应字段，由它们传进来；
+// 每连接的选项，建立时定下，每种传输都一样。TcpServerOptions / UdsServerOptions / TcpClientOptions / UdsClientOptions 等的选项里有对应字段，由它们传进来；
 // TCP 专有的（keepalive 等）在 tcp/tcp_options.h。
 // 库内这类策略值默认保持中立（idle 默认关闭）；生产默认值由 framework/net 的 net.proto 给出。
 

@@ -14,7 +14,7 @@
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/loop/event_loop.h"
-#include "base/net/stream/stream_server.h"
+#include "base/net/stream/internal/stream_listener.h"
 #include "base/net/testing/net_test_util.h"
 
 using namespace breeze;
@@ -46,7 +46,7 @@ struct Fixture
     EventRecorder rec;
     LengthPrefixCodecFactory factory;
     StartedGroup group;
-    StreamServer server;
+    StreamListener server;
 };
 
 // ---- PauseRead / ResumeRead ----
@@ -343,7 +343,7 @@ struct FakeLoop
     {
         EventLoopOptions o;
         o.max_connections = max_connections;
-        o.driven_by_caller = true; // StreamServer(EventLoop&) 要求：连接才有句柄
+        o.driven_by_caller = true; // StreamListener(EventLoop&) 要求：连接才有句柄
         CHECK(loop.Init(o) == 0);
     }
 
@@ -386,7 +386,7 @@ void TestIdleTimeoutFiresAndActivityPostpones()
     co.idle_timeout = 2000ms;
     StreamServerOptions so;
     so.connection = co;
-    StreamServer srv(fl.loop, *Endpoint::Tcp("127.0.0.1", 0), std::move(so), rec, factory);
+    StreamListener srv(fl.loop, *Endpoint::Tcp("127.0.0.1", 0), std::move(so), rec, factory);
     CHECK(srv.Start() == 0);
     TestClient c(srv.endpoint());
     fl.PumpUntil([&] { return rec.connected_count() == 1; });
@@ -418,7 +418,7 @@ void TestPausedConnectionIsNotIdleKilled()
     co.idle_timeout = 2000ms;
     StreamServerOptions so;
     so.connection = co;
-    StreamServer srv(fl.loop, *Endpoint::Tcp("127.0.0.1", 0), std::move(so), rec, factory);
+    StreamListener srv(fl.loop, *Endpoint::Tcp("127.0.0.1", 0), std::move(so), rec, factory);
     CHECK(srv.Start() == 0);
     TestClient c(srv.endpoint());
     fl.PumpUntil([&] { return rec.connected_count() == 1; });
@@ -444,7 +444,7 @@ void TestIdleOffByDefault()
     FakeLoop fl;
     EventRecorder rec;
     LengthPrefixCodecFactory factory;
-    StreamServer srv(fl.loop, *Endpoint::Tcp("127.0.0.1", 0), StreamServerOptions{}, rec, factory); // idle_timeout 默认 0
+    StreamListener srv(fl.loop, *Endpoint::Tcp("127.0.0.1", 0), StreamServerOptions{}, rec, factory); // idle_timeout 默认 0
     CHECK(srv.Start() == 0);
     TestClient c(srv.endpoint());
     fl.PumpUntil([&] { return rec.connected_count() == 1; });
@@ -463,7 +463,7 @@ void TestIdleEntryClearedOnClose()
     co.idle_timeout = 300ms;
     StreamServerOptions so;
     so.connection = co;
-    StreamServer srv(fl.loop, *Endpoint::Tcp("127.0.0.1", 0), std::move(so), rec, factory);
+    StreamListener srv(fl.loop, *Endpoint::Tcp("127.0.0.1", 0), std::move(so), rec, factory);
     CHECK(srv.Start() == 0);
     {
         TestClient c(srv.endpoint());

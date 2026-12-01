@@ -509,8 +509,8 @@ if(BREEZE_BUILD_NET)
     ${NET_DIR}/loop/poller/poll_poller.cpp
     ${NET_DIR}/socket/unique_fd.cpp
     ${NET_DIR}/socket/socket_address.cpp
-    ${NET_DIR}/stream/stream_server.cpp
-    ${NET_DIR}/stream/stream_client.cpp
+    ${NET_DIR}/stream/internal/stream_listener.cpp
+    ${NET_DIR}/stream/internal/stream_dialer.cpp
     ${NET_DIR}/stream/internal/stream_socket.cpp
     ${NET_DIR}/stream/internal/stream_socket_config.cpp
     ${NET_DIR}/stream/internal/fd_passing.cpp

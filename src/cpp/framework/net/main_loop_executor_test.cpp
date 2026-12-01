@@ -17,7 +17,7 @@
 
 #include "base/net/codec/length_prefix_codec.h"
 #include "base/net/loop/event_loop_group.h"
-#include "base/net/stream/stream_server.h"
+#include "base/net/stream/internal/stream_listener.h"
 #include "base/net/testing/net_test_util.h"
 #include "framework/app/app.h"
 
@@ -128,7 +128,7 @@ struct Fixture
     Recorder handler;
     LengthPrefixCodecFactory factory;
     StartedGroup group;
-    StreamServer server;
+    StreamListener server;
 };
 
 // ---- 事件与所有权 ----
@@ -481,7 +481,7 @@ void TestStaleResumeDoesNotDisableBackpressure()
     Gate gate(executor.Wrap(handler), /*block_at=*/9);
     LengthPrefixCodecFactory factory(kMaxFrame);
     StartedGroup group({1, 8});
-    StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), BigWater(), gate, factory, &group);
+    StreamListener server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), BigWater(), gate, factory, &group);
     CHECK(server.Start() == 0);
 
     TestClient c(server.endpoint());
@@ -536,7 +536,7 @@ void TestDestroyWithPendingEvents()
         MainLoopExecutor executor(app);
         LengthPrefixCodecFactory factory(kMaxFrame);
         StartedGroup group({2, 64});
-        StreamServer server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), BigWater(), executor.Wrap(*handler), factory, &group);
+        StreamListener server(group.LoopAt(0), *Endpoint::Tcp("127.0.0.1", 0), BigWater(), executor.Wrap(*handler), factory, &group);
         CHECK(server.Start() == 0);
         TestClient c(server.endpoint());
         for (int i = 0; i < 50; ++i)
