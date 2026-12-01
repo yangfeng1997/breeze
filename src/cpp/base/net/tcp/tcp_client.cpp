@@ -31,6 +31,16 @@ TcpClient::TcpClient(EventLoopGroup& group,
 {
 }
 
+TcpClient::TcpClient(EventLoop& loop,
+                     const TcpEndpoint& peer,
+                     TcpClientOptions options,
+                     ReconnectPolicy policy,
+                     IConnectionHandler& handler,
+                     const IFrameCodecFactory& factory)
+    : StreamClient(loop, peer.endpoint(), ToStreamOptions(std::move(options)), policy, handler, factory)
+{
+}
+
 TcpEndpoint TcpClient::peer() const
 {
     // 基类的端点由构造时的 TcpEndpoint 而来，种类不会变，所以转换一定成功。

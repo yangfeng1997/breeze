@@ -1,7 +1,8 @@
 // 一个线程上的全部 IO：平台等待（经 Poller）、跨线程投递、定时器、连接的延后回收。设计见 docs/网络库设计.md §4.5 / §4.8。
 //
-// 不是公开类型（业务代码不该直接用）：Run / RunOnce 不创建线程，线程由使用方（将来是 EventLoopGroup）创建并持有，
-// 所以 loop 可以独立存在，测试直接在当前线程 RunOnce。
+// 公开类型（muduo 式用法）：Run / RunOnce 不创建线程，线程由使用方决定——自己的线程里 Run（options.driven_by_caller，
+// StreamServer / StreamClient 接收 EventLoop&），或者交给 EventLoopGroup 创建并持有；测试直接在当前线程 RunOnce。
+// 业务只该用 Init / Run / Post / Quit / Shutdown / RunAfter 这一小撮，其余是网络库内部用的。
 //
 // 线程规则：Post / Quit 任意线程可调；其余成员只能在 loop 线程调用。loop 有三个状态：
 // - 未运行（Run / RunOnce 首次调用前）：单线程的装配阶段，任何线程都可以调用，装配完成后才开始运行；
@@ -176,6 +177,11 @@ public:
     void BeginShutdown(std::chrono::milliseconds grace);
     // 强关所有连接（BeginShutdown 的优雅期到了还没走完时用）。
     void CloseAllConnections();
+    // 优雅停机，在 loop 线程里排空、不阻塞调用线程（任意线程可调，重复调用是空操作）：BeginShutdown(grace)（停 Acceptor / Connector、
+    // 对现有连接优雅关闭），等连接表清空；grace 到了还没走完就强关剩余连接并再等最多 2 秒，然后 Quit，Run() 随之返回。
+    // EventLoopGroup::Shutdown 是调用线程阻塞等待的版本；用户自己的 loop 跑在用户线程里，没有别的线程可以等，用这个。
+    // loop 没在运行时投递的任务要等 Run 起来才执行。
+    void Shutdown(std::chrono::milliseconds grace);
     // false = 正在停机：跨线程投递来的"新连接"任务要丢弃，归还预留名额。
     bool accepting() const noexcept { return !shutting_down_.load(std::memory_order_relaxed); }
     // BeginShutdown 已经跑完（钩子执行过、Acceptor / Connector 已停、现有连接已开始关闭）。任意线程可读：
@@ -269,6 +275,8 @@ private:
 
     std::atomic<std::thread::id> loop_tid_{};
     bool registered_ = false; // driven_by_caller 的 loop 在 GroupRegistry 里占了一项（析构时注销）
+    bool draining_ = false;   // Shutdown 已经开始排空（loop 线程专用）
+    void PollDrain(Clock::time_point deadline, bool forced);
     std::atomic<std::uint64_t> iterations_{0};
     bool quit_ = false;
 

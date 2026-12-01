@@ -22,6 +22,43 @@ EventLoop::EventLoop(NowFn now)
 
 // 在这里定义（而不是头文件里默认）：销毁连接表需要 IConnection 是完整类型。
 // 没有走正常关闭流程就析构时，剩下的连接直接销毁（fd 随之关闭），不再回调 OnClosed。
+void EventLoop::Shutdown(std::chrono::milliseconds grace)
+{
+    Post(
+        [this, grace]
+        {
+            if (draining_)
+                return;
+            draining_ = true;
+            BeginShutdown(grace);
+            PollDrain(Clock::now() + grace, /*forced=*/false);
+        });
+}
+
+void EventLoop::PollDrain(Clock::time_point deadline, bool forced)
+{
+    using namespace std::chrono_literals;
+    if (table_->Live() == 0)
+    {
+        Quit();
+        return;
+    }
+    if (Clock::now() >= deadline)
+    {
+        if (forced)
+        {
+            LOG_ERROR("EventLoop 停机：强关之后连接仍未清空，直接停 loop");
+            Quit();
+            return;
+        }
+        LOG_WARN("EventLoop 停机：优雅期内连接没有走完，强关剩余连接");
+        CloseAllConnections();
+        deadline = Clock::now() + 2000ms; // 强关之后等 OnClosed 跑完的上限
+        forced = true;
+    }
+    RunAfter(1ms, [this, deadline, forced] { PollDrain(deadline, forced); });
+}
+
 EventLoop::~EventLoop()
 {
     ReleaseLoopThread();

@@ -8,7 +8,7 @@
     所有 .h / .cpp 都查，测试也不例外（bench 不在 base/ 与 framework/ 里，不受影响）。
 
 二、net 的公开头：net 之外的非测试代码（framework/ 与其它库）只 include `PUBLIC_HEADERS` 清单里的 net 头，
-    include 了清单之外的（EventLoop、UniqueFd、StreamConnection …）就算违规。测试（*_test.cpp）与 bench 不受限：它们要直接戳内部。
+    include 了清单之外的（UniqueFd、StreamConnection …）就算违规。测试（*_test.cpp）与 bench 不受限：它们要直接戳内部。
     新增公开头时加进 PUBLIC_HEADERS；清单里的路径不存在（改名后忘了改这里）也会报错。
     写成扁平名（`#include "endpoint.h"`）本来就编译不过（没有哪个库再配自己的 include 目录），这里也直接报出来，指向对的写法。
 
@@ -49,7 +49,8 @@ PUBLIC_HEADERS = {
     # ws/：WebSocket 的 codec 工厂与选项（internal/ 是实现，不公开）
     NET + "ws/ws_codec.h",
     NET + "ws/ws_options.h",
-    # loop/：EventLoopGroup 与统计（EventLoop 本身不是公开类型）
+    # loop/：EventLoop（muduo 式用法：用户自己持有并驱动，StreamServer / StreamClient 接收 EventLoop&）、EventLoopGroup 与统计
+    NET + "loop/event_loop.h",
     NET + "loop/event_loop_group.h",
     NET + "loop/net_stats.h",
     # stream/：TCP / UDS 共用的服务端 / 客户端基类

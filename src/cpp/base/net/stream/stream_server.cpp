@@ -8,6 +8,7 @@
 #include "base/logger/logger_macros.h"
 #include "base/net/loop/group_access.h"
 #include "base/net/stream/internal/acceptor.h"
+#include "base/net/stream/internal/loop_source.h"
 #include "base/net/stream/internal/stream_connection.h"
 #include "base/net/stream/internal/stream_socket_config.h"
 
@@ -16,8 +17,8 @@ namespace breeze
 
 struct StreamServer::Impl
 {
-    Impl(EventLoopGroup& g, Endpoint ep, StreamServerOptions o, IConnectionHandler& h, const IFrameCodecFactory& f)
-        : group(g)
+    Impl(LoopSource s, Endpoint ep, StreamServerOptions o, IConnectionHandler& h, const IFrameCodecFactory& f)
+        : src(s)
         , endpoint(std::move(ep))
         , options(std::move(o))
         , handler(h)
@@ -25,7 +26,7 @@ struct StreamServer::Impl
     {
     }
 
-    EventLoopGroup& group;
+    LoopSource src;
     Endpoint endpoint;
     StreamServerOptions options;
     IConnectionHandler& handler;
@@ -102,7 +103,7 @@ void StreamServer::Impl::OnAccept(UniqueFd fd, std::optional<Endpoint> peer)
 
     // 目标 loop：连接数最少的。名额在这里（accept 线程）先占，连接真正建起来（在目标线程上）之前也算在内，
     // 所以一阵突发 accept 不会因为投递还没落地就全挑同一个 loop，也不会超过容量。
-    EventLoop& target = GroupAccess::PickLoop(group);
+    EventLoop& target = src.PickIoLoop();
     if (!target.table().TryReserve())
     {
         // PickLoop 选的是最少的，它都满了就是所有 loop 都满。
@@ -150,15 +151,26 @@ StreamServer::StreamServer(EventLoopGroup& group,
                            IConnectionHandler& handler,
                            const IFrameCodecFactory& factory)
     : endpoint_(endpoint)
-    , impl_(std::make_shared<Impl>(group, endpoint, std::move(options), handler, factory))
+    , impl_(std::make_shared<Impl>(LoopSource::Of(group), endpoint, std::move(options), handler, factory))
+{
+}
+
+StreamServer::StreamServer(EventLoop& base,
+                           const Endpoint& endpoint,
+                           StreamServerOptions options,
+                           IConnectionHandler& handler,
+                           const IFrameCodecFactory& factory,
+                           EventLoopGroup* workers)
+    : endpoint_(endpoint)
+    , impl_(std::make_shared<Impl>(LoopSource::Of(base, workers), endpoint, std::move(options), handler, factory))
 {
 }
 
 StreamServer::~StreamServer()
 {
     Impl& m = *impl_;
-    if (m.loop == nullptr || !m.group.running())
-        return; // 没 Start 过；或 group 已 Shutdown：Acceptor 已被停机钩子停掉，这里的析构不再碰 loop
+    if (m.loop == nullptr || !m.src.Running())
+        return; // 没 Start 过；或已经停机：Acceptor 已被停机钩子停掉，这里的析构不再碰 loop
     EventLoop* loop = m.loop;
     if (loop->RunningInThisThread())
     {
@@ -183,16 +195,16 @@ int StreamServer::Start()
         return EPROTONOSUPPORT; // 数据报端点要数据报的服务端（rudp），字节流的不收
     if (m.options.tls && m.endpoint.kind() != Endpoint::Kind::Tcp)
         return EPROTONOSUPPORT; // 层（TLS）只用于 TCP；UDS 上配了它不能静默忽略
-    if (!m.group.running())
+    if (!m.src.Running())
     {
-        if (m.group.stopping())
-            return ESHUTDOWN; // group 正在 / 已经停机
+        if (m.src.Stopping())
+            return ESHUTDOWN; // group / loop 正在 / 已经停机
         LOG_FATAL("StreamServer::Start 之前必须已 EventLoopGroup::Start() 成功 endpoint={}", m.endpoint.ToString());
     }
     if (m.acceptor)
         LOG_FATAL("StreamServer 重复 Start endpoint={}", m.endpoint.ToString());
 
-    m.loop = &GroupAccess::PickLoop(m.group);
+    m.loop = &m.src.PickControlLoop();
     m.acceptor = std::make_unique<Acceptor>(*m.loop,
                                             m.endpoint,
                                             [&m](UniqueFd fd, std::optional<Endpoint> peer)

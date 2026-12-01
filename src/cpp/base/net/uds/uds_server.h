@@ -27,6 +27,13 @@ public:
               UdsServerOptions options,
               IConnectionHandler& handler,
               const IFrameCodecFactory& factory);
+    // muduo 式：acceptor 在 base loop 上（见 StreamServer）；workers 非空时新连接分发过去，空则连接也留在 base 上。
+    UdsServer(EventLoop& base,
+              const UdsEndpoint& endpoint,
+              UdsServerOptions options,
+              IConnectionHandler& handler,
+              const IFrameCodecFactory& factory,
+              EventLoopGroup* workers = nullptr);
 
     // 实际绑定的地址（与构造时给的相同）。
     UdsEndpoint local_endpoint() const;

@@ -29,6 +29,16 @@ UdsClient::UdsClient(EventLoopGroup& group,
 {
 }
 
+UdsClient::UdsClient(EventLoop& loop,
+                     const UdsEndpoint& peer,
+                     UdsClientOptions options,
+                     ReconnectPolicy policy,
+                     IConnectionHandler& handler,
+                     const IFrameCodecFactory& factory)
+    : StreamClient(loop, peer.endpoint(), ToStreamOptions(std::move(options)), policy, handler, factory)
+{
+}
+
 UdsEndpoint UdsClient::peer() const
 {
     // 基类的端点由构造时的 UdsEndpoint 而来，种类不会变，所以转换一定成功。

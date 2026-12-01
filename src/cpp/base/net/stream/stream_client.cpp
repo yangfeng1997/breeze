@@ -9,15 +9,15 @@
 #include "base/net/loop/group_access.h"
 #include "base/net/loop/release_when.h"
 #include "base/net/stream/internal/connector.h"
+#include "base/net/stream/internal/loop_source.h"
 
 namespace breeze
 {
 
 struct StreamClient::Impl
 {
-    Impl(
-        EventLoopGroup& g, StreamClientOptions o, ReconnectPolicy p, IConnectionHandler& h, const IFrameCodecFactory& f)
-        : group(g)
+    Impl(LoopSource s, StreamClientOptions o, ReconnectPolicy p, IConnectionHandler& h, const IFrameCodecFactory& f)
+        : src(s)
         , options(std::move(o))
         , policy(p)
         , handler(h)
@@ -25,7 +25,7 @@ struct StreamClient::Impl
     {
     }
 
-    EventLoopGroup& group;
+    LoopSource src;
     std::atomic<std::uint64_t> handle{0}; // 当前连接的句柄（0 = 无）：IO 线程写，任意线程读；Connector 持有它的引用
     StreamClientOptions options; // 第一次 Start 时整个移进 Connector
     ReconnectPolicy policy;
@@ -66,15 +66,26 @@ StreamClient::StreamClient(EventLoopGroup& group,
                            IConnectionHandler& handler,
                            const IFrameCodecFactory& factory)
     : endpoint_(endpoint)
-    , impl_(std::make_shared<Impl>(group, std::move(options), policy, handler, factory))
+    , impl_(std::make_shared<Impl>(LoopSource::Of(group), std::move(options), policy, handler, factory))
+{
+}
+
+StreamClient::StreamClient(EventLoop& loop,
+                           const Endpoint& endpoint,
+                           StreamClientOptions options,
+                           ReconnectPolicy policy,
+                           IConnectionHandler& handler,
+                           const IFrameCodecFactory& factory)
+    : endpoint_(endpoint)
+    , impl_(std::make_shared<Impl>(LoopSource::Of(loop), std::move(options), policy, handler, factory))
 {
 }
 
 StreamClient::~StreamClient()
 {
     Impl& m = *impl_;
-    if (m.connector == nullptr || !m.group.running())
-        return; // 没 Start 过；或 group 已 Shutdown，停机钩子已经处理过
+    if (m.connector == nullptr || !m.src.Running())
+        return; // 没 Start 过；或已经停机，停机钩子已经处理过
     EventLoop* loop = m.loop;
     if (loop->RunningInThisThread())
     {
@@ -118,10 +129,10 @@ int StreamClient::Start()
         return EPROTONOSUPPORT; // 数据报端点要数据报的客户端（rudp），字节流的不收
     if (m.options.tls && endpoint_.kind() != Endpoint::Kind::Tcp)
         return EPROTONOSUPPORT; // 层（TLS）只用于 TCP；UDS 上配了它不能静默忽略（options 第一次 Start 才移进 Connector）
-    if (!m.group.running())
+    if (!m.src.Running())
     {
         // 回调里 Start()（文档允许）可能恰好撞上停机：返回 ESHUTDOWN，不是编程错误。
-        if (m.group.stopping())
+        if (m.src.Stopping())
             return ESHUTDOWN;
         LOG_FATAL("StreamClient::Start 之前必须已 EventLoopGroup::Start() 成功 endpoint={}", endpoint_.ToString());
     }
@@ -129,7 +140,7 @@ int StreamClient::Start()
     {
         if (m.options.connect_timeout.count() <= 0 || !m.policy.Valid())
             return EINVAL;
-        m.loop = &GroupAccess::PickLoop(m.group);
+        m.loop = &m.src.PickControlLoop();
         m.connector = std::make_unique<Connector>(
             *m.loop, endpoint_, std::move(m.options), m.policy, m.handler, m.factory, m.handle);
     }

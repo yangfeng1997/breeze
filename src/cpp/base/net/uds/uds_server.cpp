@@ -28,6 +28,16 @@ UdsServer::UdsServer(EventLoopGroup& group,
 {
 }
 
+UdsServer::UdsServer(EventLoop& base,
+                     const UdsEndpoint& endpoint,
+                     UdsServerOptions options,
+                     IConnectionHandler& handler,
+                     const IFrameCodecFactory& factory,
+                     EventLoopGroup* workers)
+    : StreamServer(base, endpoint.endpoint(), ToStreamOptions(std::move(options)), handler, factory, workers)
+{
+}
+
 UdsEndpoint UdsServer::local_endpoint() const
 {
     // 基类的端点由构造时的 UdsEndpoint 而来，种类不会变，所以转换一定成功。

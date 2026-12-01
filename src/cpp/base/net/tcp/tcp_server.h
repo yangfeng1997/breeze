@@ -32,6 +32,13 @@ public:
               TcpServerOptions options,
               IConnectionHandler& handler,
               const IFrameCodecFactory& factory);
+    // muduo 式：acceptor 在 base loop 上（见 StreamServer）；workers 非空时新连接分发过去，空则连接也留在 base 上。
+    TcpServer(EventLoop& base,
+              const TcpEndpoint& endpoint,
+              TcpServerOptions options,
+              IConnectionHandler& handler,
+              const IFrameCodecFactory& factory,
+              EventLoopGroup* workers = nullptr);
 
     // 实际绑定的地址：端口填 0 时，Start 成功之后这里是系统分配的端口。Start 之前就是构造时给的端点。
     TcpEndpoint local_endpoint() const;
