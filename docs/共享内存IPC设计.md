@@ -207,7 +207,7 @@ Hello 里有 `transport`（`UdsOnly` / `ShmPreferred` / `ShmRequired`）与 `fla
 
 | App 要 | Agent 给 | 说明 |
 |---|---|---|
-| `UdsOnly` | `Uds` | 不创建共享内存；握手之后这条 UDS 交给 `StreamConnection` 当数据通道（帧由 `IFrameCodecFactory` 切，两端要一致）；Agent 没提供数据通道（没给 `ShmUdsDataPath`）则 `Reject(ENOTSUP)` |
+| `UdsOnly` | `Uds` | 不创建共享内存；握手之后这条 UDS 交给 `StreamConnection` 当数据通道（帧由 `FrameCodecFactory` 切，两端要一致）；Agent 没提供数据通道（没给 `ShmUdsDataPath`）则 `Reject(ENOTSUP)` |
 | `ShmPreferred`（默认） | `Shm`；给不了时 `Uds` | **只有"可用性"类的失败才退化**：共享内存总量配额满（`ENOSPC`）、`memfd` / eventfd 创建或登记失败（`ENOMEM` / `EMFILE` / `ENFILE` / `ENOSYS` / `EPERM`）、Agent 配了 `allow_shm = false`；App 自己的问题（容量不合法 `EINVAL`、准入被拒 `EACCES`、名字被占 `EBUSY`）照常拒绝，**不拿退化掩盖**；通道数配额满也照常拒绝（仅 UDS 也占名额） |
 | `ShmRequired` | `Shm` | 给不了就 `Reject`（`ENOSPC` / `ENOTSUP` ……） |
 
@@ -766,7 +766,7 @@ fd 槽位越界写同样只有 asan 能抓；其余存活的是冗余防线（�
 - **"环满"的可见性是尽力的**：`SendResult` 加了 `Full`（没发出、连接还开着），但业务线程跨线程发送的写环发生在 IO 线程上，调用方当场只能靠槽上的 `tx_full` 提示知道。提示置位之前已经投递的几条，以及提示每 2 ms 过期后放过去试的那一条，仍可能返回 `Ok` 却因环满被丢（只进 `tx_full_drops`）；所以 `Ok` 仍是"网络层已接收"，要必达走 RPC 的 deadline 与重试。
   `kFullHintWindow` 是常量（2 ms），没有测量依据：太长会把 Agent 刚腾出的空间白白让掉，太短等于没提示。**超过单条上限（`tx_too_large`）仍返回 `Ok` 只计数**，是调用方的编程错误而不是流量问题，没有为它加一档；要加的话和 `Full` 一样，值加在 `SendResult` 上、实现在 `ShmConnection::Write`。
 - **`ShmConnection` 没有空闲检测与写队列水位**：写环是同步的，不排队；Agent 一侧发给慢 App 的消息环满就丢（`rx_full`），不会像 TCP 那样把慢消费者关掉。
-- **仅 UDS 的数据通道的帧格式**要 Agent 与 App 两端一致（`IFrameCodecFactory`），握手里不协商；配错了表现为连上就协议错误。
+- **仅 UDS 的数据通道的帧格式**要 Agent 与 App 两端一致（`FrameCodecFactory`），握手里不协商；配错了表现为连上就协议错误。
 - **不支持经 TCP 连 Agent**：`AddAgentClient` 的端点必须是 `unix://` / `unix-abstract://`（`NetModule::AddAgentClient` 与 `AgentClient::Start` 各查一次，Agent 一侧的 `ShmChannelServer` 也只收 UDS 端点）。
   这是有意的边界，不是遗漏；没有具体场景驱动之前不做。原因：
   - **认人靠 `SO_PEERCRED`**：Agent 用内核担保的 uid 做准入，保留着的队列只还给同一个 uid（`Hello` 里的 pid 只是自称）。TCP 上没有对应物，谁能连上端口谁就能自称任意 busid、冒充别人收消息、伪造信封的 `src`；

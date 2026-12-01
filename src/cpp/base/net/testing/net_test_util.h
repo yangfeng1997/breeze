@@ -453,4 +453,21 @@ private:
     LengthPrefixCodec codec_{16 * 1024 * 1024};
 };
 
+// 模块工厂在 App 线程里创建模块、测试线程随后读指针：指针本身要原子发布（否则 TSan 报竞争）。
+template <class T>
+class Published
+{
+public:
+    Published& operator=(T* p)
+    {
+        p_.store(p, std::memory_order_release);
+        return *this;
+    }
+    operator T*() const { return p_.load(std::memory_order_acquire); }
+    T* operator->() const { return p_.load(std::memory_order_acquire); }
+
+private:
+    std::atomic<T*> p_{nullptr};
+};
+
 } // namespace breeze::testing

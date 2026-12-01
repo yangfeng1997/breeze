@@ -149,7 +149,7 @@ public:
         ready.store(true, std::memory_order_release);
         return {};
     }
-    AgentServer* server = nullptr;
+    Published<AgentServer> server;
     std::atomic<bool> ready{false};
 
 private:
@@ -180,8 +180,8 @@ public:
         return {};
     }
     std::expected<void, Error> Start() override { return {}; }
-    NetModule* net = nullptr;
-    AgentClient* client = nullptr;
+    Published<NetModule> net;
+    Published<AgentClient> client;
 
 private:
     Biz& biz_;
@@ -230,7 +230,7 @@ void TestAgentWithTwoApps()
     // Agent
     App agent_app("agent");
     agent_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, Options(/*io_threads=*/2)); }); // 有 worker 也不影响 Agent
-    AgentModule* am = nullptr;
+    Published<AgentModule> am;
     agent_app.RegisterModule(
         [&](App& a)
         {
@@ -253,8 +253,8 @@ void TestAgentWithTwoApps()
     App app1("app1"), app2("app2");
     app1.RegisterModule([&](App& a) { return std::make_unique<NetModule>(a, o1); });
     app2.RegisterModule([&](App& a) { return std::make_unique<NetModule>(a, o2); });
-    AppModule* m1 = nullptr;
-    AppModule* m2 = nullptr;
+    Published<AppModule> m1;
+    Published<AppModule> m2;
     app1.RegisterModule(
         [&](App& a)
         {

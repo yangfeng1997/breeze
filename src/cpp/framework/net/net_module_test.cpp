@@ -445,7 +445,7 @@ void TestCallbacksOnMainLoopAndWakeBudgetContinues()
     Biz biz;
     App app("net-test");
     app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions(/*wake_budget=*/4)); });
-    BizModule* bm = nullptr;
+    Published<BizModule> bm;
     app.RegisterModule(
         [&](App& a)
         {
@@ -480,7 +480,7 @@ void TestAssemblyAfterStartIsPhaseError()
     Biz biz;
     LengthPrefixCodecFactory factory;
     App app("net-test");
-    NetModule* net = nullptr;
+    Published<NetModule> net;
     app.RegisterModule(
         [&](App& a)
         {
@@ -488,7 +488,7 @@ void TestAssemblyAfterStartIsPhaseError()
             net = m.get();
             return m;
         });
-    BizModule* bm = nullptr;
+    Published<BizModule> bm;
     app.RegisterModule(
         [&](App& a)
         {
@@ -511,7 +511,7 @@ void TestClientThroughModule(const std::string& listen)
     Biz server_biz;
     App server_app("net-server");
     server_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
-    BizModule* bm = nullptr;
+    Published<BizModule> bm;
     server_app.RegisterModule(
         [&](App& a)
         {
@@ -556,7 +556,7 @@ void TestModuleDefaultTcpOptionsReachSockets()
     Biz server_biz;
     App server_app("net-server");
     server_app.RegisterModule([&](App& a) { return std::make_unique<NetModule>(a, so); });
-    BizModule* bm = nullptr;
+    Published<BizModule> bm;
     server_app.RegisterModule(
         [&](App& a)
         {
@@ -600,7 +600,7 @@ void TestModuleDefaultConnectionOptionsReach(const std::string& listen)
         Biz biz;
         App app("net-server");
         app.RegisterModule([&](App& a) { return std::make_unique<NetModule>(a, so); });
-        BizModule* bm = nullptr;
+        Published<BizModule> bm;
         app.RegisterModule(
             [&](App& a)
             {
@@ -618,7 +618,7 @@ void TestModuleDefaultConnectionOptionsReach(const std::string& listen)
         Biz server_biz;
         App server_app("net-server");
         server_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
-        BizModule* bm = nullptr;
+        Published<BizModule> bm;
         server_app.RegisterModule(
             [&](App& a)
             {
@@ -657,7 +657,7 @@ void TestExplicitServerOptionsReachTypedServers(const std::string& listen)
     StreamServerOptions so;
     so.connection.idle_timeout = 300ms;
     so.accept_filter = [&](const PeerInfo&) noexcept { return filter_calls.fetch_add(1) != 0; }; // 第一条拒绝，之后放行
-    BizModule* bm = nullptr;
+    Published<BizModule> bm;
     app.RegisterModule(
         [&](App& a)
         {
@@ -691,7 +691,7 @@ void TestExplicitServerTcpOptionsReachSocket()
     so.tcp.keepalive_interval = 12s;
     so.tcp.keepalive_count = 5;
     so.tcp.tcp_user_timeout = 28000ms;
-    BizModule* bm = nullptr;
+    Published<BizModule> bm;
     app.RegisterModule(
         [&](App& a)
         {
@@ -782,7 +782,7 @@ void TestExplicitClientConnectionAndTcpOptionsReach(const std::string& listen)
     Biz server_biz;
     App server_app("net-server");
     server_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
-    BizModule* bm = nullptr;
+    Published<BizModule> bm;
     server_app.RegisterModule(
         [&](App& a)
         {
@@ -836,7 +836,7 @@ void TestShutdownDrainsEveryClosed()
     Biz biz;
     App app("net-test");
     app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
-    BizModule* bm = nullptr;
+    Published<BizModule> bm;
     app.RegisterModule(
         [&](App& a)
         {
@@ -891,7 +891,7 @@ void TestShutdownKeepsDrainingWhileWaiting()
     Biz biz;
     biz.echo = false;
     App app("net-test");
-    NetModule* net = nullptr;
+    Published<NetModule> net;
     app.RegisterModule(
         [&](App& a)
         {
@@ -899,7 +899,7 @@ void TestShutdownKeepsDrainingWhileWaiting()
             net = m.get();
             return m;
         });
-    BizModule* bm = nullptr;
+    Published<BizModule> bm;
     app.RegisterModule(
         [&](App& a)
         {
@@ -971,7 +971,7 @@ void TestAssemblyErrors()
     Biz biz;
     LengthPrefixCodecFactory factory;
     App app("net-test");
-    NetModule* net = nullptr;
+    Published<NetModule> net;
     app.RegisterModule(
         [&](App& a)
         {
@@ -1043,7 +1043,7 @@ void TestWsThroughModule()
     Biz sbiz;
     App srv("net-ws-server");
     srv.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
-    WsServerModule* sm = nullptr;
+    Published<WsServerModule> sm;
     srv.RegisterModule(
         [&](App& a)
         {
@@ -1128,7 +1128,7 @@ void TestWssThroughModule()
     sopts.tls.private_key_file = dir.path() + "/server.key";
     App srv("net-wss-server");
     srv.RegisterModule([&](App& a) { return std::make_unique<NetModule>(a, sopts); });
-    WsServerModule* sm = nullptr;
+    Published<WsServerModule> sm;
     srv.RegisterModule(
         [&](App& a)
         {
@@ -1214,7 +1214,7 @@ void TestWssReloadTls()
     sopts.tls.cert_chain_file = path("server.pem");
     sopts.tls.private_key_file = path("server.key");
     App srv("net-wss-reload-server");
-    NetModule* snet = nullptr;
+    Published<NetModule> snet;
     srv.RegisterModule(
         [&](App& a)
         {
@@ -1222,7 +1222,7 @@ void TestWssReloadTls()
             snet = m.get();
             return m;
         });
-    WsServerModule* sm = nullptr;
+    Published<WsServerModule> sm;
     srv.RegisterModule(
         [&](App& a)
         {
@@ -1277,7 +1277,7 @@ void TestWssReloadTls()
     // 没有 TLS 上下文的模块：明确报错，不是静默成功
     Biz plain_biz;
     App plain("net-no-tls");
-    NetModule* pnet = nullptr;
+    Published<NetModule> pnet;
     plain.RegisterModule(
         [&](App& a)
         {
@@ -1389,7 +1389,7 @@ void TestRUdpThroughModule()
     Biz server_biz;
     App server_app("net-server");
     server_app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
-    RUdpServerModule* sm = nullptr;
+    Published<RUdpServerModule> sm;
     server_app.RegisterModule(
         [&](App& a)
         {
@@ -1436,7 +1436,7 @@ void TestRUdpModuleDefaultsReachServer()
     Biz biz;
     App app("net-server");
     app.RegisterModule([o](App& a) { return std::make_unique<NetModule>(a, o); });
-    RUdpServerModule* sm = nullptr;
+    Published<RUdpServerModule> sm;
     app.RegisterModule(
         [&](App& a)
         {
@@ -1512,7 +1512,7 @@ void TestUdpAddServerStringPassesFilter()
     so.accept_filter = [](const PeerInfo&) noexcept { return false; };
     App app("net-server");
     app.RegisterModule([](App& a) { return std::make_unique<NetModule>(a, SmallOptions()); });
-    BizModule* bm = nullptr;
+    Published<BizModule> bm;
     app.RegisterModule(
         [&](App& a)
         {
@@ -1546,7 +1546,7 @@ void TestRUdpAssembly()
     NetModuleOptions bad = SmallOptions();
     bad.rudp.mtu = 100; // 低于下限
     App app("net-test");
-    NetModule* net = nullptr;
+    Published<NetModule> net;
     app.RegisterModule(
         [&](App& a)
         {
