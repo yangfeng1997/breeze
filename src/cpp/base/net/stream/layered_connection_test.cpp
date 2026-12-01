@@ -665,7 +665,7 @@ void TestEncodesPayloadUsesIdentityLayerAndLeavesOriginalAlone()
     StreamServer server(group, *Endpoint::Tcp("127.0.0.1", 0), {}, rec, codec);
     CHECK(group.Start() == 0);
     CHECK(server.Start() == 0);
-    std::atomic<bool> original_untouched{false};
+    std::atomic<int> original_state{0}; // 0 = 回调还没检查完，1 = 原件没被动，2 = 原件被改了
     rec.on_message = [&](IConnection& c, std::string_view sv)
     {
         if (sv == "shared")
@@ -673,7 +673,7 @@ void TestEncodesPayloadUsesIdentityLayerAndLeavesOriginalAlone()
             SharedBuffer p = Buf("original");
             CHECK(c.Send(p) == SendResult::Ok);
             CHECK(c.Send(p) == SendResult::Ok); // 同一块发两次：两次都得是被改写的拷贝
-            original_untouched = (Str(p.bytes()) == "original");
+            original_state = (Str(p.bytes()) == "original") ? 1 : 2;
         }
         else
         {
@@ -689,7 +689,9 @@ void TestEncodesPayloadUsesIdentityLayerAndLeavesOriginalAlone()
         send_masked("shared");
         CHECK(Mask(c.RecvFrame()) == "original");
         CHECK(Mask(c.RecvFrame()) == "original");
-        CHECK(original_untouched.load());
+        // 回调是发完两次才检查原件的：对端收到两帧时回调线程可能还没执行到这一句，要等它出结果。
+        CHECK(WaitUntil([&] { return original_state.load() != 0; }));
+        CHECK(original_state.load() == 1);
     }
     rec.WaitClosed(0);
     rec.CheckInvariants();

@@ -28,12 +28,13 @@ std::atomic<long> g_frees{0};
 long Live() { return g_allocs.load() - g_frees.load(); }
 } // namespace
 
+// 内存耗尽直接 abort，不抛 bad_alloc：net 库不用异常（tools/check_no_exceptions.py 连测试一起扫），这里也不需要抛。
 void* operator new(std::size_t n)
 {
     ++g_allocs;
     if (void* p = std::malloc(n))
         return p;
-    throw std::bad_alloc();
+    std::abort();
 }
 void operator delete(void* p) noexcept
 {

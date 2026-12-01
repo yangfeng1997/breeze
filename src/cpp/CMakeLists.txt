@@ -971,7 +971,11 @@ if(BREEZE_BUILD_NET)
   breeze_net_test(group_registry_test DIR loop)
   breeze_net_test(stream_socket_test DIR stream/internal)
   breeze_net_test(stream_socket_config_test DIR stream/internal)
-  breeze_net_test(outbound_queue_test DIR stream/internal)
+  # 这个测试替换全局 operator new / delete 来数分配次数，与 TSan 运行时自带的 operator new 重复定义，链接不了；
+  # 它是单线程的数据结构测试，tsan 下也没有可看的东西。
+  if(NOT BREEZE_SANITIZE MATCHES "thread")
+    breeze_net_test(outbound_queue_test DIR stream/internal)
+  endif()
   breeze_net_test(tcp_endpoint_test DIR tcp)
   breeze_net_test(uds_endpoint_test DIR uds)
   breeze_net_test(rudp_endpoint_test DIR rudp)
