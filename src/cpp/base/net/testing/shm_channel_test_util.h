@@ -108,7 +108,18 @@ public:
     // 为真时 OnReadable 什么都不处理、一直说"还有"（模拟排不空的通道）。
     std::atomic<bool> stall_readable{false};
     // 每次 OnReadable 开头在 IO 线程上调用：测试用它把 IO 线程卡住，造出"几件事同时就绪"的局面。
-    std::function<void()> readable_hook;
+    // 不是公开的 std::function 成员：IO 线程一直在读它，主线程从外面赋值 / 清掉既没有 happens-before（tsan 报竞争），
+    // 也可能销毁一个正在执行的闭包。这里用互斥量发布，IO 线程调用期间持有一份。
+    // 清掉之后闭包捕获的局部变量仍可能被一个已经在执行的调用用到：要先让 IO 线程过一个栅栏（Env::OnLoop）才能销毁它们。
+    void SetReadableHook(std::function<void()> fn)
+    {
+        std::shared_ptr<const std::function<void()>> p;
+        if (fn)
+            p = std::make_shared<const std::function<void()>>(std::move(fn));
+        const std::lock_guard lk(hook_mu_);
+        readable_hook_ = std::move(p);
+        has_hook_.store(readable_hook_ != nullptr, std::memory_order_release);
+    }
     std::atomic<std::uint64_t> readable_calls{0};
     std::atomic<std::uint64_t> echoed{0};
     std::atomic<std::uint64_t> corrupt_seen{0};
@@ -150,8 +161,16 @@ public:
     bool OnReadable(ShmServerChannel& c) noexcept override
     {
         readable_calls.fetch_add(1);
-        if (readable_hook)
-            readable_hook();
+        if (has_hook_.load(std::memory_order_acquire)) // 没设钩子的常态不碰互斥量
+        {
+            std::shared_ptr<const std::function<void()>> hook;
+            {
+                const std::lock_guard lk(hook_mu_);
+                hook = readable_hook_;
+            }
+            if (hook)
+                (*hook)();
+        }
         if (stall_readable.load())
             return true;
         if (loop != nullptr)
@@ -276,6 +295,9 @@ public:
     }
 
 private:
+    std::mutex hook_mu_;
+    std::shared_ptr<const std::function<void()>> readable_hook_;
+    std::atomic<bool> has_hook_{false};
     std::uint64_t last_iteration_ = ~0ULL; // 只在 IO 线程上访问
     int calls_in_iteration_ = 0;
     mutable std::mutex mu_;

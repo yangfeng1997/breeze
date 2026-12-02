@@ -21,6 +21,7 @@
 #include "base/net/loop/poller.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/event_loop_group.h"
+#include "base/net/loop/release_when.h"
 #include "base/net/stream/internal/loop_source.h"
 #include "base/net/agent/shm/shm_protocol.h"
 #include "base/net/stream/internal/acceptor.h"
@@ -1320,13 +1321,36 @@ ShmChannelServer::ShmChannelServer(EventLoop& loop,
                                    IShmChannelHandler& handler,
                                    ShmUdsDataPath uds)
     : endpoint_(endpoint)
-    , impl_(std::make_unique<Impl>(LoopSource::Of(loop), endpoint, std::move(options), handler, uds))
+    , impl_(std::make_shared<Impl>(LoopSource::Of(loop), endpoint, std::move(options), handler, uds))
 {
 }
 
 ShmChannelServer::~ShmChannelServer()
 {
     Impl& m = *impl_;
+    if (m.loop != nullptr && m.src.Running() && m.loop->RunningInThisThread())
+    {
+        // 在 loop 线程的回调里销毁：不能等自己（仅 UDS 连接的 OnClosed 要等本线程回到 loop 才会回调），
+        // 回调栈随后还要回到会话里（RunReadable 等）。交给 loop 推迟销毁：回调返回之后先停（同步拆除全部通道），
+        // 再等 Stop 之后才可能排队的延后任务（PostTeardown / PostReadable 带着 Impl 的指针）跑完、仅 UDS 的连接回收完才释放。
+        EventLoop* loop = m.loop;
+        loop->Post(
+            [loop, impl = std::move(impl_)]() mutable
+            {
+                impl->StopOnLoop();
+                auto barrier = std::make_shared<std::atomic<bool>>(false);
+                loop->Post([barrier] { barrier->store(true, std::memory_order_release); });
+                Impl* raw = impl.get();
+                ReleaseWhen(*loop,
+                            std::move(impl),
+                            [raw, barrier]
+                            {
+                                return barrier->load(std::memory_order_acquire) &&
+                                       raw->uds->open.load(std::memory_order_acquire) == 0;
+                            });
+            });
+        return;
+    }
     if (m.loop != nullptr && m.src.Running())
     {
         // 同步停：不然 Stop 投递的任务可能在本对象销毁之后才在 loop 上跑。

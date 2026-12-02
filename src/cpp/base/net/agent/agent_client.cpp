@@ -21,6 +21,7 @@
 #include "base/net/loop/poller.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/event_loop_group.h"
+#include "base/net/loop/release_when.h"
 #include "base/net/stream/internal/loop_source.h"
 #include "base/net/socket/unique_fd.h"
 #include "base/net/stream/internal/backoff.h"
@@ -432,6 +433,7 @@ struct AgentClient::Impl
     {
         adapter->impl.store(this);
     }
+    ~Impl() { adapter->impl.store(nullptr, std::memory_order_release); } // 连接可能比 Impl 活得久：之后的 OnClosed 不再碰 Impl
 
     LoopSource src;
     Endpoint ep;
@@ -838,13 +840,30 @@ void AgentClient::Impl::StopOnLoop()
 
 AgentClient::AgentClient(EventLoop& loop, Endpoint endpoint, AgentClientOptions options, IConnectionHandler& handler)
     : endpoint_(endpoint)
-    , impl_(std::make_unique<Impl>(LoopSource::Of(loop), std::move(endpoint), std::move(options), handler))
+    , impl_(std::make_shared<Impl>(LoopSource::Of(loop), std::move(endpoint), std::move(options), handler))
 {
 }
 
 AgentClient::~AgentClient()
 {
     Impl& m = *impl_;
+    if (m.loop != nullptr && m.src.Running() && m.loop->RunningInThisThread())
+    {
+        // 在 IO 线程的回调里销毁：不能等自己（连接的 OnClosed 要等本线程回到 loop 才会回调），回调栈随后还要回到 Impl 里。
+        // 交给 loop 推迟销毁：先 Stop，再等被关掉的连接都回收完（live 归零，OnClosed 回调完）才释放。
+        // Post 的任务排在此前投递的任务之后；Stop 自己再投递的（延后销毁 Handshaker……）不碰 Impl，排在它之后无妨。
+        EventLoop* loop = m.loop;
+        loop->Post(
+            [loop, impl = std::move(impl_)]() mutable
+            {
+                impl->StopOnLoop();
+                Adapter* adapter = impl->adapter.get(); // 连接各持一份 shared_ptr，Impl 先走也不会悬空
+                ReleaseWhen(*loop,
+                            std::move(impl),
+                            [adapter] { return adapter->live.load(std::memory_order_acquire) <= 0; });
+            });
+        return;
+    }
     if (m.loop != nullptr && m.src.Running())
     {
         // 同步停：不然 Stop 投递的任务可能在本对象销毁之后才在 loop 上跑。

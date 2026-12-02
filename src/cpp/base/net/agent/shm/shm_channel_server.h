@@ -21,6 +21,9 @@
 //
 // 生命周期：handler 只持引用，调用方保证它比 EventLoopGroup::Shutdown 活得久（Shutdown 之后不再有回调）；
 // 本对象自己也必须覆盖到 Shutdown 返回之后（loop 上可能仍有引用 this 的任务）。
+// 在别的线程析构时同步关掉全部通道、等 loop 排空（返回之后不再有回调）；在它所属 loop 的回调里析构
+// （OnReadable / OnOpened / 仅 UDS 连接的回调里 reset）也是支持的，但不能等自己：交给 loop 推迟销毁，析构立即返回，
+// 通道在当前回调返回之后才关闭、OnClosed 随后回调，内部状态等仅 UDS 的连接都回收了才释放。
 
 #pragma once
 
@@ -255,7 +258,7 @@ public:
 
 private:
     Endpoint endpoint_;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_; // shared：在 loop 线程的回调里析构时，Impl 要活到回调栈返回、连接回收完（见 ~ShmChannelServer）
 };
 
 } // namespace breeze

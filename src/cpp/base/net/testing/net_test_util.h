@@ -482,6 +482,33 @@ public:
     }
 };
 
+// 在回调里销毁自己所属的服务端 / 客户端的用例用：销毁动作经 Run 执行并计时，主线程用 Done 等它做完，Verify 核对"没有阻塞"。
+// 销毁路径原先是同步的，在 loop 线程里会原地等一个只有自己能完成的排空（卡 2～5 秒），现在交给 loop 推迟销毁（loop/release_when.h）。
+class DestroyProbe
+{
+public:
+    // 只执行第一次（回调可能被多次触发）。
+    template <class F>
+    void Run(F&& destroy)
+    {
+        if (started_.exchange(true))
+            return;
+        const auto t0 = std::chrono::steady_clock::now();
+        destroy();
+        took_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    }
+    bool Done() const { return took_ms_.load() >= 0; }
+    void Verify(const char* name) const
+    {
+        std::fprintf(stderr, "  %-36s 销毁耗时 %ld ms%s\n", name, took_ms_.load(), took_ms_.load() > 1000 ? "   <== 原地等排空" : "");
+        CHECK(Done() && took_ms_.load() < 1000);
+    }
+
+private:
+    std::atomic<bool> started_{false};
+    std::atomic<long> took_ms_{-1};
+};
+
 // 模块工厂在 App 线程里创建模块、测试线程随后读指针：指针本身要原子发布（否则 TSan 报竞争）。
 template <class T>
 class Published

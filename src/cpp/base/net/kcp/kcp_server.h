@@ -13,7 +13,9 @@
 //
 // 生命周期、Start / Stop 的约定同 TcpServer（见 stream/internal/stream_listener.h）：
 // handler 只持引用，须比 loop 的 Shutdown 活得久；对象自己也须覆盖到 Shutdown 返回之后；
-// 析构时若 loop 仍在运行，会先同步关掉所有会话、等它们回收完（保险，不是用法）。
+// 析构时若 loop 仍在运行，会先同步关掉所有会话、等它们回收完（保险，不是用法）；
+// 在自己某个 shard 所在 loop 的回调里销毁（OnConnected / OnMessage / OnClosed 里 reset）是支持的：交给 loop 推迟销毁，
+// 先关会话、等全部回收、各 loop 清理完才释放内部状态。这条路径上析构不阻塞，返回之后回调仍会继续到达，直到会话被关完。
 
 #pragma once
 
@@ -88,7 +90,7 @@ private:
     struct Impl;
 
     Endpoint endpoint_;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_; // shared：loop 线程的回调里销毁时，Impl 要活到会话排空（见 ~KcpServer）
 };
 
 } // namespace breeze

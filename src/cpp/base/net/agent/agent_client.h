@@ -20,8 +20,9 @@
 // 仅 UDS 模式：UDS 断了就是连接关闭，按 reconnect 策略重新握手（没有队列可保留）。
 //
 // 线程：Start / Stop / Send / PrepareRestart 任意线程；回调在所属 IO 线程。握手、探活、重连都是非阻塞的，挂在 EventLoop 上。
-// handler 与 codec 只持引用，要比 EventLoopGroup::Shutdown 活得久；本对象析构时同步停掉自己并等连接回收完
-// （之后不会再有这个客户端的回调）——所以**不能在它所属的 IO 线程上析构**（要同步等那个 loop，会死锁）。
+// handler 与 codec 只持引用，要比 EventLoopGroup::Shutdown 活得久；本对象在别的线程析构时同步停掉自己并等连接回收完
+// （返回之后不会再有这个客户端的回调）。在它所属 IO 线程的回调里析构（OnConnected / OnMessage / OnClosed 里 reset）也是支持的，
+// 但不能等自己：改成交给 loop 推迟销毁，析构立即返回，被关掉的连接的 OnClosed 随后才回调完，内部状态等它们都回收了才释放。
 
 #pragma once
 
@@ -121,7 +122,7 @@ public:
 
 private:
     Endpoint endpoint_;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_; // shared：在 IO 线程的回调里析构时，Impl 要活到连接回收完（见 ~AgentClient）
 };
 
 } // namespace breeze::agent

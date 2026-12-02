@@ -17,6 +17,7 @@
 #include "base/logger/logger_macros.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/event_loop_group.h"
+#include "base/net/loop/release_when.h"
 #include "base/net/stream/internal/loop_source.h"
 #include "base/net/kcp/internal/kcp_connection.h"
 #include "base/net/kcp/internal/ticket_table.h"
@@ -115,6 +116,18 @@ struct KcpServer::Impl
     bool Drained() const { return drained.load(std::memory_order_acquire); }
     void ReleaseLifecycle();
     void Rollback();
+
+    // 在 loop 线程的回调里销毁 KcpServer 时的收尾判据（~KcpServer；每 1ms 被 ReleaseWhen 调一次）：
+    // 先等全部会话回收完（Drained），然后给每个 shard 的 loop 投一个清理任务，全部跑完才算完。
+    // 清理任务只碰 Shard，完成计数在共享的原子量里；Impl 由 ReleaseWhen 持有到这里返回 true。
+    struct Reap
+    {
+        Impl* impl;
+        std::shared_ptr<std::atomic<std::size_t>> cleanup_left = std::make_shared<std::atomic<std::size_t>>(0);
+        bool cleanup_posted = false;
+
+        bool operator()();
+    };
 };
 
 struct KcpServer::Impl::Shard final : IDatagramHandler, KcpConnection::Owner
@@ -484,8 +497,28 @@ KcpServer::KcpServer(EventLoop& base,
                        IConnectionHandler& handler,
                        EventLoopGroup* workers)
     : endpoint_(endpoint.endpoint())
-    , impl_(std::make_unique<Impl>(LoopSource::Of(base, workers), endpoint.endpoint(), std::move(options), handler))
+    , impl_(std::make_shared<Impl>(LoopSource::Of(base, workers), endpoint.endpoint(), std::move(options), handler))
 {
+}
+
+bool KcpServer::Impl::Reap::operator()()
+{
+    if (!cleanup_posted)
+    {
+        if (!impl->Drained())
+            return false;
+        cleanup_posted = true;
+        cleanup_left->store(impl->shards.size(), std::memory_order_relaxed);
+        for (const auto& shard : impl->shards)
+            shard->loop->Post(
+                [s = shard.get(), left = cleanup_left]
+                {
+                    s->Cleanup();
+                    left->fetch_sub(1, std::memory_order_acq_rel);
+                });
+        return false;
+    }
+    return cleanup_left->load(std::memory_order_acquire) == 0;
 }
 
 KcpServer::~KcpServer()
@@ -494,6 +527,19 @@ KcpServer::~KcpServer()
     if (m.shards.empty() || !m.src.Running())
         return; // 没 Start 过；或 loop 已 Shutdown：会话早已回收，停机钩子也处理过了
     m.accepting.store(false, std::memory_order_release);
+    for (const auto& shard : m.shards)
+    {
+        if (!shard->loop->RunningInThisThread())
+            continue;
+        // 在某个 shard 的 loop 线程的回调里销毁：不能等自己（会话回收与 OnClosed 要等本线程回到 loop），
+        // 回调栈随后还要回到 Shard / 连接里。交给 loop 推迟销毁：每个 loop 上先关会话（本 loop 的排在当前回调之后），
+        // 再等全部回收、各 loop 清理完才释放。
+        EventLoop* self = shard->loop;
+        for (const auto& s : m.shards)
+            s->loop->Post([impl = impl_, sp = s.get()] { sp->CloseAll(); });
+        ReleaseWhen(*self, std::move(impl_), Impl::Reap{&m});
+        return;
+    }
     // 每个 loop 都先同步停收、关会话；排空前 Shard 不能销毁（连接的 Owner、定时器都指向它）。
     for (const auto& shard : m.shards)
         (void)shard->loop->CallSync(

@@ -8,6 +8,7 @@
 #include "base/logger/logger_macros.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/event_loop_group.h"
+#include "base/net/loop/release_when.h"
 #include "base/net/stream/internal/loop_source.h"
 #include "base/net/kcp/internal/kcp_connection.h"
 #include "base/net/kcp/internal/udp_socket.h"
@@ -53,12 +54,11 @@ struct KcpClient::Impl final : IDatagramHandler, KcpConnection::Owner, IConnecti
         Closing,
     };
 
-    Impl(LoopSource s, Endpoint ep, KcpClientOptions o, IConnectionHandler& h, std::atomic<std::uint64_t>& hd)
+    Impl(LoopSource s, Endpoint ep, KcpClientOptions o, IConnectionHandler& h)
         : src(s)
         , server(std::move(ep))
         , options(std::move(o))
         , handler(h)
-        , handle(hd)
         , ticket(options.ticket)
     {
     }
@@ -67,7 +67,7 @@ struct KcpClient::Impl final : IDatagramHandler, KcpConnection::Owner, IConnecti
     Endpoint server;
     KcpClientOptions options;
     IConnectionHandler& handler;
-    std::atomic<std::uint64_t>& handle;
+    std::atomic<std::uint64_t> handle{0}; // 当前连接的句柄（0 = 无）：IO 线程写，任意线程读
 
     std::mutex ticket_mu; // SetTicket（任意线程）与 Start（读）
     KcpTicket ticket;
@@ -84,6 +84,7 @@ struct KcpClient::Impl final : IDatagramHandler, KcpConnection::Owner, IConnecti
     EventLoop::TimerId deadline_timer = 0;
     EventLoop::TimerId tick_timer = 0;
     EventLoop::TimerId ping_timer = 0;
+    EventLoop::TimerId restart_timer = 0; // HandleClosed 排的"旧连接收尾之后重新开始"：销毁之前必须取消，否则它会在 Impl 之后触发
     EventLoop::HookId hook = 0;
     bool shutting_down = false; // 停机或析构：不再开始新的握手
     bool restart_pending = false;
@@ -333,7 +334,12 @@ void KcpClient::Impl::HandleClosed(IConnection& c, CloseReason reason, int err)
         // 不在这里直接开始：旧连接的槽要到本轮回收才释放，连接表恰好满时 TryReserve 会误失败。
         // 定时器下一轮才触发，那时槽已经回收。
         const KcpTicket t = restart_ticket;
-        loop->RunAfter(std::chrono::milliseconds::zero(), [this, t] { StartOnLoop(t); });
+        restart_timer = loop->RunAfter(std::chrono::milliseconds::zero(),
+                                       [this, t]
+                                       {
+                                           restart_timer = 0;
+                                           StartOnLoop(t);
+                                       });
     }
     // 清标志必须是这里最后一步：KcpClient 的析构等的就是它，清了之后 Impl 随时可能被销毁；
     // 也必须在用户的 OnClosed 返回之后，否则析构会和还在执行的用户回调赛跑。
@@ -343,6 +349,11 @@ void KcpClient::Impl::HandleClosed(IConnection& c, CloseReason reason, int err)
 void KcpClient::Impl::StopOnLoop()
 {
     restart_pending = false;
+    if (restart_timer != 0)
+    {
+        loop->Cancel(restart_timer);
+        restart_timer = 0;
+    }
     switch (state)
     {
         case State::Idle:
@@ -371,8 +382,13 @@ KcpClient::KcpClient(EventLoop& loop,
                        KcpClientOptions options,
                        IConnectionHandler& handler)
     : server_(server.endpoint())
-    , impl_(std::make_unique<Impl>(LoopSource::Of(loop), server.endpoint(), std::move(options), handler, handle_))
+    , impl_(std::make_shared<Impl>(LoopSource::Of(loop), server.endpoint(), std::move(options), handler))
 {
+}
+
+ConnectionHandle KcpClient::handle() const noexcept
+{
+    return ConnectionHandle(impl_->handle.load(std::memory_order_acquire));
 }
 
 KcpClient::~KcpClient()
@@ -380,7 +396,28 @@ KcpClient::~KcpClient()
     Impl& m = *impl_;
     if (m.loop == nullptr || !m.src.Running())
         return; // 没 Start 过；或 group 已 Shutdown，停机钩子已经处理过
-    // 同步停：不然 Stop 投递的任务可能在本对象销毁之后才在 loop 上跑。
+    EventLoop* loop = m.loop;
+    if (loop->RunningInThisThread())
+    {
+        // 在 loop 线程的回调里销毁：不能等自己（被关掉的连接的 OnClosed 要等本线程回到 loop 才会回调），
+        // 回调栈随后还要回到 Impl 里（OnAccepted / 定时器 / HandleClosed 的收尾）。交给 loop 推迟销毁：
+        // 先 Stop，再等 OnClosed 回调完才释放。Post 的任务排在此前投递的 Start / Stop 之后，所以看到的是最终状态。
+        loop->Post(
+            [loop, impl = std::move(impl_)]() mutable
+            {
+                impl->shutting_down = true;
+                impl->StopOnLoop();
+                if (impl->hook != 0)
+                {
+                    loop->RemoveShutdownHook(impl->hook);
+                    impl->hook = 0;
+                }
+                Impl* raw = impl.get();
+                ReleaseWhen(*loop, std::move(impl), [raw] { return !raw->awaiting_closed.load(std::memory_order_acquire); });
+            });
+        return;
+    }
+    // 其他线程：同步停：不然 Stop 投递的任务可能在本对象销毁之后才在 loop 上跑。
     (void)m.loop->CallSync(
         [&m]
         {

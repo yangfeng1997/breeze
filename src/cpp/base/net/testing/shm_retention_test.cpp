@@ -633,16 +633,17 @@ void TestHelloBeforeOldEofStillResumes()
     std::mutex mu;
     std::condition_variable cv;
     bool entered = false, gate_open = true, armed = false;
-    env.handler.readable_hook = [&]
-    {
-        std::unique_lock lk(mu);
-        if (!armed)
-            return;
-        armed = false;
-        entered = true;
-        cv.notify_all();
-        cv.wait(lk, [&] { return gate_open; });
-    };
+    env.handler.SetReadableHook(
+        [&]
+        {
+            std::unique_lock lk(mu);
+            if (!armed)
+                return;
+            armed = false;
+            entered = true;
+            cv.notify_all();
+            cv.wait(lk, [&] { return gate_open; });
+        });
     const auto block_loop = [&](auto&& during)
     {
         { // 武装：下一次 OnReadable 会卡住
@@ -694,7 +695,9 @@ void TestHelloBeforeOldEofStillResumes()
         auto r = RawRecvReply(b.get());
         CHECK(r.has_value() && r->reply.result == 0 && r->reply.resumed == 1 && r->nfds == 0);
     }
-    env.handler.readable_hook = nullptr;
+    // 钩子捕获了本函数的局部变量（声明在 env 之后，先于它销毁）：清掉之后还要等 IO 线程把已经在执行的那次调用做完。
+    env.handler.SetReadableHook(nullptr);
+    (void)env.OnLoop([] { return 0; });
 }
 
 void TestServerStopDestroysRetained()

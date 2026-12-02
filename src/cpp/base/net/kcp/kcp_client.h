@@ -13,7 +13,8 @@
 //
 // 一个对象一个服务端，固定在第一次 Start() 时选定的一个 loop 上，自己不建线程。生命周期同 TcpClient（见 stream/internal/stream_dialer.h）：
 // handler 只持引用，须比 EventLoopGroup::Shutdown 活得久；对象自己也须覆盖到 Shutdown 返回之后；
-// 析构时若 group 仍在运行，会先同步停掉并等连接回收（保险，不是用法）。
+// 析构时若 group 仍在运行，会先同步停掉并等连接回收（保险，不是用法）；
+// 在自己所属 loop 的回调里销毁（OnConnected / OnMessage / OnClosed 里 reset）是支持的：交给 loop 推迟销毁，回调栈随后回到仍然存活的内部状态。
 
 #pragma once
 
@@ -80,10 +81,7 @@ public:
     [[nodiscard]] SendResult Send(SharedBuffer payload) override;
 
     // 当前连接的句柄，没有连接时 raw() == 0。IO 线程在连通 / 断开时更新。
-    ConnectionHandle handle() const noexcept override
-    {
-        return ConnectionHandle(handle_.load(std::memory_order_acquire));
-    }
+    ConnectionHandle handle() const noexcept override;
 
     // 服务端地址（构造时给的）。
     const Endpoint& endpoint() const noexcept override { return server_; }
@@ -93,8 +91,9 @@ private:
     struct Impl;
 
     const Endpoint server_;
-    std::atomic<std::uint64_t> handle_{0};
-    std::unique_ptr<Impl> impl_;
+    // shared：在 loop 线程的回调里销毁本对象时，Impl 要活到被关掉的连接把 OnClosed 回调完（见 ~KcpClient）。
+    // Impl 因此不能引用本对象的任何成员（句柄原子量就放在 Impl 里）。
+    std::shared_ptr<Impl> impl_;
 };
 
 } // namespace breeze
