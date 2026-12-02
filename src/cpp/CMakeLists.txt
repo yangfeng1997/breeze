@@ -993,6 +993,7 @@ if(BREEZE_BUILD_NET)
   breeze_net_test(echo_test DIR testing)
   breeze_net_test(net_flow_test DIR testing)
   breeze_net_test(net_lifecycle_test DIR testing)
+  breeze_net_test(net_chaos_test DIR testing)
 
   # kcp：协议与票据表是纯逻辑，不依赖 KCP；其余经 breeze_net_kcp。
   breeze_net_test(kcp_protocol_test DIR kcp LIB breeze_net_kcp)

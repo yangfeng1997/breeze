@@ -523,13 +523,22 @@ void EventLoop::Run()
         RunOnce(-1);
 
     // Quit 只保证本生产者顺序；停机期间其它生产者可能在最后一轮 dequeue 快照后投递任务。
-    // 把已排队任务处理完，才能兑现“已投递任务在 Run 返回前执行”，也让跨 loop 的排空任务先于线程退出。
+    // 把已排队的调用任务（Post / CallSync）处理完，才能兑现“已投递任务在 Run 返回前执行”，也让跨 loop 的排空任务先于线程退出，
+    // 等着 CallSync 的线程也不会被丢下。
+    // 连接操作任务（ConnectionHandle 的 Send / Close ……）不再执行直接丢弃：退出时剩下的连接马上随 loop 销毁（不回调 OnClosed），
+    // 这些操作已经没有意义；而别的线程如果还在持续 Send，每条都是一个任务，不丢的话队列永远清不空、loop 退不出去
+    // （chaos 测试在 tsan 加压下 Shutdown(1s) 花了 30 ~ 47 秒）。
     for (;;)
     {
         const std::size_t n = tasks_.TryDequeueBulk(task_batch_.begin(), kTaskBatch);
         if (n == 0)
             break;
-        RunTasks(n);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            Task t = std::move(task_batch_[i]);
+            if (t.kind != Task::Kind::Conn)
+                RunTask(t);
+        }
         ProcessClosing();
     }
     ReleaseLoopThread(); // 已停止：绑定解除，归持有线程所有
