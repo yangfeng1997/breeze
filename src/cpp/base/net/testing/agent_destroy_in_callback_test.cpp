@@ -3,6 +3,10 @@
 // 两条传输各跑一遍：共享内存（回调在读环的事件里）与仅 UDS（回调是普通的连接回调）。
 // 无测试框架依赖：失败即 abort；真正抓问题的是 asan。
 
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -12,6 +16,8 @@
 #include <string>
 
 #include "base/net/agent/agent_client.h"
+#include "base/net/agent/agent_server.h"
+#include "base/net/agent/route_table.h"
 #include "base/net/loop/event_loop.h"
 #include "base/net/loop/event_loop_group.h"
 #include "base/net/testing/shm_channel_test_util.h"
@@ -112,6 +118,51 @@ void ShmChannelServerDestroyedInOwnCallback(Transport tr)
     probe.Verify(tr == Transport::kUdsOnly ? "shm_channel_server/uds" : "shm_channel_server/shm");
 }
 
+// ---- AgentServer：不支持，必须当场 LOG_FATAL ----
+// AgentServer 自带路由器当处理器，推迟销毁会回调到已销毁的路由器，所以在自己 loop 的线程里销毁要直接中止，
+// 不是静默地留一个悬空的处理器（见 agent_server.h）。会 abort，所以放在子进程里跑：父进程核对"被 SIGABRT 杀死、输出里有那句诊断"。
+// ctest 的 PASS_REGULAR_EXPRESSION 不行：被信号杀死的进程一律算失败，不看输出。
+void AgentServerDestroyedOnItsLoopAborts()
+{
+    TempDir dir;
+    EventLoopGroup group(EventLoopGroupOptions{1, 256});
+    CHECK(group.Start() == 0);
+    StaticRouteTable table;
+    auto server = std::make_unique<AgentServer>(group.LoopAt(0), dir.Unix("agent.sock"), table);
+    CHECK(server->Start() == 0);
+    group.LoopAt(0).Post([&] { server.reset(); });
+    std::this_thread::sleep_for(10s);
+    std::fprintf(stderr, "AgentServer 在自己的 loop 线程里被销毁，却没有中止\n");
+}
+
+// 必须在创建任何线程之前调用（fork 之后子进程里只有调用线程）。
+void CheckAgentServerDestroyedOnItsLoopAborts()
+{
+    int fds[2];
+    CHECK(::pipe(fds) == 0);
+    const pid_t pid = ::fork();
+    CHECK(pid >= 0);
+    if (pid == 0)
+    {
+        ::dup2(fds[1], 1); // 日志写在哪个流上都收得到
+        ::dup2(fds[1], 2);
+        ::close(fds[0]);
+        ::close(fds[1]);
+        AgentServerDestroyedOnItsLoopAborts();
+        ::_exit(0); // 走到这里就是没有中止
+    }
+    ::close(fds[1]);
+    std::string out;
+    char buf[4096];
+    for (ssize_t n; (n = ::read(fds[0], buf, sizeof(buf))) > 0;)
+        out.append(buf, static_cast<std::size_t>(n));
+    ::close(fds[0]);
+    int status = 0;
+    CHECK(::waitpid(pid, &status, 0) == pid);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    CHECK(out.find("AgentServer 不能在自己 loop 的线程里销毁") != std::string::npos);
+}
+
 bool Selected(const char* filter, const char* name) { return filter == nullptr || std::strstr(name, filter) != nullptr; }
 
 } // namespace
@@ -119,6 +170,11 @@ bool Selected(const char* filter, const char* name) { return filter == nullptr |
 int main(int argc, char** argv)
 {
     const char* filter = argc > 1 ? argv[1] : nullptr;
+    if (Selected(filter, "agent_server_destroyed_on_its_loop_aborts")) // 要 fork：放在最前面，此时还没有线程
+    {
+        std::fprintf(stderr, "[ RUN ] agent_server_destroyed_on_its_loop_aborts\n");
+        CheckAgentServerDestroyedOnItsLoopAborts();
+    }
     // 每个场景开始前打一行名字：卡住 / 失败时从日志一眼看出是哪个。
     const auto run = [&](const std::string& name, auto&& fn)
     {

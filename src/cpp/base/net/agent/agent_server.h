@@ -6,6 +6,10 @@
 // 以及 Agent 之间的链路（用 router() 当 IConnectionHandler）的回调都必须在这个 loop 的线程上——链路的 TcpServer / TcpClient
 // 也要接在同一个 loop 上、不带 workers。
 // Agent 之间的链路用 router() 当处理器接进来（NetModule::AddIoServer / AddIoClient），再把"远端 Node 经哪条链路"登记进路由表。
+//
+// **不能在自己那个 loop 的线程里销毁**（回调里 reset、或 Post 到 loop 上去 reset）：路由器是本对象的成员、又是通道的处理器，
+// 而 ShmChannelServer 在 loop 线程里析构会推迟销毁（之后还要把 OnClosed 回调给处理器），路由器却随本对象立刻销毁了。
+// 析构里检查到就直接 LOG_FATAL，不是静默地留一个悬空的处理器；要在别的线程销毁（NetModule 就是这样持有它的）。
 
 #pragma once
 
@@ -50,6 +54,7 @@ public:
     ShmServerStats shm_stats() const noexcept { return server_.stats(); }
 
 private:
+    EventLoop& loop_;
     AgentRouter router_;
     ShmChannelServer server_;
 };
