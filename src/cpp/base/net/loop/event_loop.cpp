@@ -541,6 +541,13 @@ void EventLoop::Run()
         }
         ProcessClosing();
     }
+    // 已停止：之后没有线程会执行任务了，句柄必须解析不到。否则 ConnectionHandle::Send 能成功入队、永远没人执行，却返回 Ok，
+    // 调用方以为发出去了（group 的 Shutdown 同样在结束时注销，这里是用户自己驱动的 loop）。quit_ 不会清除，Run 本来就不能再进。
+    if (registered_)
+    {
+        GroupRegistry::Global().Unregister(options_.group_id);
+        registered_ = false;
+    }
     ReleaseLoopThread(); // 已停止：绑定解除，归持有线程所有
 }
 

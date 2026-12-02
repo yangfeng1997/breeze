@@ -90,6 +90,29 @@ void TestSingleLoopEchoOnOneThread()
     CHECK(loop.table().Live() == 0);
 }
 
+// Run 返回之后句柄不再解析：连接还活着（没有 Shutdown，直接 Quit）时 Send 也要返回 Closed，不能入队了假装发出去。
+void TestSendAfterRunReturnsIsClosed()
+{
+    const LeakCheck leak;
+    EventRecorder srv;
+    EventRecorder cli;
+    LengthPrefixCodecFactory factory(kMaxFrame);
+    EventLoop loop;
+    CHECK(loop.Init(Driven()) == 0);
+    TcpServer server(loop, LoopbackAnyPort(), {}, srv, factory);
+    CHECK(server.Start() == 0);
+    TcpClient client(loop, server.local_endpoint(), {}, ReconnectPolicy{}, cli, factory);
+    CHECK(client.Start() == 0);
+    CHECK(Pump(loop, [&] { return srv.connected_count() == 1 && cli.connected_count() == 1; }));
+    const ConnectionHandle sh = srv.WaitConnected(0);
+    CHECK(sh.Send(Buf("while-running")) == SendResult::Ok);
+
+    loop.Quit();
+    loop.Run(); // 返回时两端的连接都还活着
+    CHECK(loop.table().Live() == 2);
+    CHECK(sh.Send(Buf("after-run")) == SendResult::Closed);
+}
+
 // base 加 workers：acceptor 在 base 上（跑在自己的线程里），新连接分发到 workers 的 loop，不在 base 上。
 void TestBaseWithWorkers()
 {
@@ -177,6 +200,7 @@ void TestStartErrorsComeBackSynchronously()
 int main()
 {
     TestSingleLoopEchoOnOneThread();
+    TestSendAfterRunReturnsIsClosed();
     TestBaseWithWorkers();
     TestShutdownForceClosesAfterGrace();
     TestStartErrorsComeBackSynchronously();
