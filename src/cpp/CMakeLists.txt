@@ -960,8 +960,13 @@ if(BREEZE_BUILD_NET)
       target_compile_options(${t} PRIVATE -Wall -Wextra)
       target_link_options(${t} PRIVATE -fsanitize=fuzzer)
     endforeach()
-    # 其余不可信输入入口：KCP 数据报、Agent 信封、LengthPrefix 解码、Endpoint 文本、shm 握手线格式（base/net/fuzz/）
-    foreach(t kcp_protocol_fuzz envelope_fuzz length_prefix_fuzz endpoint_fuzz shm_wire_fuzz)
+    # 共享内存环的消费者一侧：游标与记录区都是对端写的（base/shm/fuzz/）
+    add_executable(shm_ring_fuzz ${SHM_DIR}/fuzz/shm_ring_fuzz.cpp)
+    target_link_libraries(shm_ring_fuzz PRIVATE breeze_shm)
+    target_compile_options(shm_ring_fuzz PRIVATE -Wall -Wextra)
+    target_link_options(shm_ring_fuzz PRIVATE -fsanitize=fuzzer)
+    # 其余不可信输入入口：KCP 数据报与会话、Agent 信封、LengthPrefix 解码、Endpoint 文本、shm 握手线格式（base/net/fuzz/）
+    foreach(t kcp_protocol_fuzz kcp_session_fuzz envelope_fuzz length_prefix_fuzz endpoint_fuzz shm_wire_fuzz)
       add_executable(${t} ${NET_DIR}/fuzz/${t}.cpp)
       target_link_libraries(${t} PRIVATE breeze_net breeze_net_kcp breeze_net_agent breeze_net_shm)
       target_compile_options(${t} PRIVATE -Wall -Wextra)
