@@ -960,13 +960,53 @@ if(BREEZE_BUILD_NET)
       target_compile_options(${t} PRIVATE -Wall -Wextra)
       target_link_options(${t} PRIVATE -fsanitize=fuzzer)
     endforeach()
+    # ikcp（vcpkg 的 kcp 端口）是没有插桩的静态库：覆盖率反馈与 asan 都进不到它里面（nm 里一个 __asan / __sanitizer_cov 符号都没有）。
+    # fuzz 构建里用同一个 commit 的 ikcp.c 自己编一份、带着同样的 sanitizer 选项，以目标文件的形式直接加进需要它的 fuzz 目标：
+    # 命令行上的目标文件总是被链入，vcpkg 静态库里的 ikcp.o 就不会再被拉进来（它的符号已经有了）。
+    # 源码优先用 vcpkg 已下载的那份压缩包（离线可用），没有就从 GitHub 取；FETCHCONTENT_SOURCE_DIR_IKCP_SRC 可以指向本地源码目录。
+    # 要和 vcpkg 端口用的是同一个 commit，下面会对照端口文件，对不上就警告。
+    enable_language(C)
+    include(FetchContent)
+    set(IKCP_REF fbd716b257628036375b94061a38a188ea4ed0c8)
+    set(IKCP_SHA512 7a2f5a4e6c71adbb9aae710062fc176d8e25df0345cb1fd45a61caeab542b10c7647008a7b71c2f7eb73256b4ec7c36913b490966dfec8b32ca1c8045eb6c867)
+    set(IKCP_VCPKG_ARCHIVE "$ENV{VCPKG_ROOT}/downloads/skywind3000-kcp-${IKCP_REF}.tar.gz")
+    if(EXISTS "${IKCP_VCPKG_ARCHIVE}")
+      set(IKCP_URL "${IKCP_VCPKG_ARCHIVE}")
+    else()
+      set(IKCP_URL "https://github.com/skywind3000/kcp/archive/${IKCP_REF}.tar.gz")
+    endif()
+    if(EXISTS "$ENV{VCPKG_ROOT}/ports/kcp/portfile.cmake")
+      file(READ "$ENV{VCPKG_ROOT}/ports/kcp/portfile.cmake" IKCP_PORTFILE)
+      if(NOT IKCP_PORTFILE MATCHES "${IKCP_REF}")
+        message(WARNING "vcpkg 的 kcp 端口用的不是 ${IKCP_REF}：fuzz 的 ikcp 与链接进库的不是同一份源码，更新 IKCP_REF / IKCP_SHA512")
+      endif()
+    endif()
+    # SOURCE_SUBDIR 指向不存在的目录：只取源码，不执行 kcp 自己的 CMakeLists（它会再定义一个 kcp 目标）。
+    FetchContent_Declare(ikcp_src
+      URL "${IKCP_URL}"
+      URL_HASH SHA512=${IKCP_SHA512}
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+      SOURCE_SUBDIR breeze-no-cmake)
+    FetchContent_MakeAvailable(ikcp_src)
+    add_library(breeze_ikcp_instrumented OBJECT ${ikcp_src_SOURCE_DIR}/ikcp.c)
+    # vcpkg 的 release 库带 NDEBUG（assert 关掉）；fuzz 要和线上一致，RelWithDebInfo 的 C 选项里也有 -DNDEBUG。
+    # -fno-sanitize=null,object-size：ikcp.h 用 ((size_t)&((TYPE*)0)->MEMBER) 当 offsetof（IOFFSETOF），UBSan 把它报成
+    # "member access within null pointer"，每个链表遍历都报一遍，会淹没真问题。clang 里 null 和 object-size 两个子检查各自独立地报它，
+    # 只关 null 压不住（实测）。真正的空指针解引用 asan 仍会按 SEGV 报出来。
+    target_compile_options(breeze_ikcp_instrumented PRIVATE -w -fno-sanitize=null,object-size)
+    foreach(t kcp_session_fuzz kcp_pair_fuzz)
+      add_executable(${t} ${NET_DIR}/fuzz/${t}.cpp $<TARGET_OBJECTS:breeze_ikcp_instrumented>)
+      target_link_libraries(${t} PRIVATE breeze_net breeze_net_kcp)
+      target_compile_options(${t} PRIVATE -Wall -Wextra)
+      target_link_options(${t} PRIVATE -fsanitize=fuzzer)
+    endforeach()
     # 共享内存环的消费者一侧：游标与记录区都是对端写的（base/shm/fuzz/）
     add_executable(shm_ring_fuzz ${SHM_DIR}/fuzz/shm_ring_fuzz.cpp)
     target_link_libraries(shm_ring_fuzz PRIVATE breeze_shm)
     target_compile_options(shm_ring_fuzz PRIVATE -Wall -Wextra)
     target_link_options(shm_ring_fuzz PRIVATE -fsanitize=fuzzer)
     # 其余不可信输入入口：KCP 数据报与会话、Agent 信封、LengthPrefix 解码、Endpoint 文本、shm 握手线格式（base/net/fuzz/）
-    foreach(t kcp_protocol_fuzz kcp_session_fuzz envelope_fuzz length_prefix_fuzz endpoint_fuzz shm_wire_fuzz)
+    foreach(t kcp_protocol_fuzz envelope_fuzz length_prefix_fuzz endpoint_fuzz shm_wire_fuzz)
       add_executable(${t} ${NET_DIR}/fuzz/${t}.cpp)
       target_link_libraries(${t} PRIVATE breeze_net breeze_net_kcp breeze_net_agent breeze_net_shm)
       target_compile_options(${t} PRIVATE -Wall -Wextra)

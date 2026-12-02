@@ -10,7 +10,9 @@
 //   3  Recv：把能取的消息全部取走
 //   4  Flush
 // 检查：Input 只能返回 0 或负数；PeekSize ≥ -1；PeekSize 非负时 Recv 必须正好返回这个长度；Send 返回 0 时 fragments ≥ 1；
+// 每个操作之后 PlanUpdate 与 NeedsUpdate 必须一致（见 CheckConsistent）。
 // 其余（含链路判死）都是合法结局，会话不能崩、越界、挂死。输出（要发给对端的段）直接丢掉。
+// ikcp 在 fuzz 构建里是带插桩的那一份（见 CMakeLists.txt）：覆盖率反馈与 asan 进得到它里面。
 // 跑法：  ./kcp_session_fuzz corpus/ -max_len=4096
 
 #include <cstddef>
@@ -31,6 +33,16 @@ namespace
 constexpr std::uint32_t kConv = 0x11223344;
 
 void Discard(void*, std::span<const std::byte>) {}
+
+// 封装层自己的不变量（它直接读 ikcp 的内部结构：PlanUpdate 遍历 snd_buf、读 rmt_wnd / ts_probe 等）：
+// Quiescent 当且仅当 !NeedsUpdate()（头文件写明）；排队的段数不会超过"排队 + 在途"的总数。
+void CheckConsistent(const KcpSession& s, std::uint32_t now)
+{
+    if ((s.PlanUpdate(now).kind == UpdatePlan::Kind::Quiescent) == s.NeedsUpdate())
+        __builtin_trap();
+    if (s.QueuedSegments() > s.WaitSnd())
+        __builtin_trap();
+}
 
 } // namespace
 
@@ -55,7 +67,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             {
                 if (i >= size)
                     break;
-                const std::size_t n = std::min<std::size_t>(data[i++], size - i);
+                const std::size_t want = data[i++]; // 先读长度：两个实参里一个改 i、一个读 i，求值顺序未指定
+                const std::size_t n = std::min<std::size_t>(want, size - i);
                 seg.assign(reinterpret_cast<const std::byte*>(data + i), reinterpret_cast<const std::byte*>(data + i + n));
                 i += n;
                 if ((op & 0x80) != 0 && seg.size() >= 4)
@@ -100,6 +113,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             default:
                 break;
         }
+        CheckConsistent(*session, now);
     }
     return 0;
 }
