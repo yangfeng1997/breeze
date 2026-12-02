@@ -175,7 +175,8 @@ class SchemaErrorTest(unittest.TestCase):
     def test_names(self):
         self.check(msg("int32 fooBar = 1;"), "字段名 'fooBar' 不合法")
         self.check(msg("int32 class = 1;"), "关键字")
-        self.check(msg("int32 a_b = 1;\n  int32 a__b = 2;"), "JSON name")  # protoc 先拦：驼峰转换后同名
+        # protoc 先拦：驼峰转换后同名。措辞随版本变（旧："JSON name"，3.21："JSON camel-case name"），只认 JSON 与字段名。
+        self.check(msg("int32 a_b = 1;\n  int32 a__b = 2;"), "JSON", "a__b")
         self.check("message m_lower {\n  int32 f = 1;\n}\n", "类型名 'm_lower' 不合法")
 
     def test_enum_rules(self):
@@ -362,7 +363,9 @@ class GeneratorTest(unittest.TestCase):
     def test_generated_go_compiles_vets_and_behaves(self):
         gomod = self.out / "gomod"
         self.assertEqual(self.gen("--go-out", str(gomod)), 0)
-        shutil.copy(HERE / "testdata" / "go_behavior_test.go.txt", gomod / "behavior_test.go")
+        # 统一成 LF 再写：Windows 上 autocrlf 会把测试数据检出成 CRLF，gofmt 要求 LF，整份文件都会被判成"没有 gofmt"。
+        behavior = (HERE / "testdata" / "go_behavior_test.go.txt").read_bytes().replace(b"\r\n", b"\n")
+        (gomod / "behavior_test.go").write_bytes(behavior)
         (gomod / "go.mod").write_text("module probe\n\ngo 1.21\n", encoding="utf-8")
 
         def run(*cmd):
