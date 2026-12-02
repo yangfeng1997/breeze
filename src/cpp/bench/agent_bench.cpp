@@ -17,6 +17,7 @@
 //   agent_bench uds-echo  --listen unix:///tmp/u.sock --cpu 2
 //   agent_bench drive     --mode uds|shm|agent-shm|agent-uds --agent|--listen <端点> --size 64 --inflight 1
 //                         [--duration 3] [--warmup 1] [--cpu 6] [--watch-pids 123,456]
+//                         --watch-pids：测它们的 CPU；驱动卡住（STALL）时还会给它们发 SIGUSR1，服务端据此把自己的计数器打到日志里
 //                         [--rate R]  定速（只配 inflight 1）：每秒发 R 条，相同负载下比延迟与服务端 CPU；0 = 闭环全速
 
 #include <sched.h>
@@ -162,7 +163,10 @@ public:
         h.hops = 0;
         WriteEnvelopeHead(buf_, h);
         (void)c.Send(std::span<const std::byte>(buf_.data(), buf_.size()));
+        echoed.fetch_add(1, std::memory_order_relaxed);
     }
+
+    std::atomic<std::uint64_t> echoed{0}; // 回过多少条（SIGUSR1 的诊断用）
 
 private:
     std::vector<std::byte> buf_;
@@ -227,9 +231,12 @@ public:
             }
             c.rx().Commit();
             c.tx().Pop();
+            echoed.fetch_add(1, std::memory_order_relaxed);
         }
         return true;
     }
+
+    std::atomic<std::uint64_t> echoed{0}; // 回过多少条（SIGUSR1 的诊断用）
 };
 
 // ---- 驱动：保持 inflight 条请求在途，回包一到就发下一条；预热之后的回包计入统计 ----
@@ -271,10 +278,14 @@ public:
     {
         const std::uint64_t now = NowNs();
         std::uint32_t err = 0;
-        if (m.size() != size_ || (std::memcpy(&err, m.data() + 44, 4), err != 0))
+        const bool wrong_size = m.size() != size_;
+        if (!wrong_size)
+            std::memcpy(&err, m.data() + 44, 4);
+        if (wrong_size || err != 0)
         {
             errors.fetch_add(1, std::memory_order_relaxed);
-            return; // 这一条没了，在途数少一个；STALL 看门狗兜底
+            NoteError(wrong_size ? kErrWrongSize : kErrReplyCode, wrong_size ? m.size() : err);
+            return; // 这一条没了，在途数少一个；STALL 看门狗兜底（inflight = 1 时就是这一条：闭环停在这里）
         }
         last_reply_ns.store(now, std::memory_order_relaxed);
         if (measuring.load(std::memory_order_acquire))
@@ -319,9 +330,43 @@ public:
     std::atomic<bool> stop{false};
     std::atomic<std::uint64_t> errors{0};
     std::atomic<std::uint64_t> last_reply_ns{0};
+    std::atomic<std::uint64_t> sends{0}; // SendOne 的调用次数（含失败的）
+
+    // 第一次出错的原因（之后的不覆盖）。inflight = 1 时任何一次错误都会让闭环停下、2 秒后 STALL：到那时要能说清是什么错。
+    enum ErrKind : std::uint64_t
+    {
+        kErrNone = 0,
+        kErrWrongSize = 1, // 回包长度不对（值 = 实际长度）
+        kErrReplyCode = 2, // 回包的信封带错误码（值 = err_code，路由器的错误 Response）
+        kErrSend = 3,      // Send 没有返回 Ok（值 = SendResult）
+    };
+    std::string DescribeFirstError() const
+    {
+        const std::uint64_t v = first_error_.load(std::memory_order_acquire);
+        const std::uint64_t value = v & ((1ull << 56) - 1);
+        switch (v >> 56)
+        {
+            case kErrNone:
+                return "none";
+            case kErrWrongSize:
+                return "reply_wrong_size(len=" + std::to_string(value) + ")";
+            case kErrReplyCode:
+                return "reply_err_code(" + std::to_string(value) + ")";
+            case kErrSend:
+                return "send_failed(SendResult=" + std::to_string(value) + ")";
+        }
+        return "?";
+    }
 
 private:
     static constexpr std::size_t kMaxSamples = 16u << 20;
+
+    void NoteError(ErrKind kind, std::uint64_t value)
+    {
+        std::uint64_t none = 0;
+        first_error_.compare_exchange_strong(
+            none, (static_cast<std::uint64_t>(kind) << 56) | (value & ((1ull << 56) - 1)), std::memory_order_acq_rel);
+    }
 
     void SendOne(IConnection& c)
     {
@@ -329,9 +374,15 @@ private:
         const std::uint64_t now = NowNs();
         std::memcpy(msg_.data() + 48, &seq, 8);
         std::memcpy(msg_.data() + 56, &now, 8);
-        if (c.Send(std::span<const std::byte>(msg_.data(), msg_.size())) != SendResult::Ok)
+        sends.fetch_add(1, std::memory_order_relaxed);
+        if (const SendResult r = c.Send(std::span<const std::byte>(msg_.data(), msg_.size())); r != SendResult::Ok)
+        {
             errors.fetch_add(1, std::memory_order_relaxed);
+            NoteError(kErrSend, static_cast<std::uint64_t>(r));
+        }
     }
+
+    std::atomic<std::uint64_t> first_error_{0}; // 高 8 位是 ErrKind，低 56 位是值
 
     const std::size_t size_;
     const int inflight_;
@@ -345,15 +396,28 @@ private:
     std::atomic<std::size_t> count_{0};
 };
 
-void WaitForSignal()
+// 等 SIGTERM / SIGINT 退出。收到 SIGUSR1 就调一次 on_usr1 再接着等：驱动在 STALL（2 秒没有回包）时给被监视的服务端发它，
+// 让服务端把自己的计数器打进日志——事后看服务端日志，就能知道请求是没到、被路由器丢了、还是回包没发出去。
+template <class F>
+void WaitForSignal(F&& on_usr1)
 {
     sigset_t s;
     sigemptyset(&s);
     sigaddset(&s, SIGTERM);
     sigaddset(&s, SIGINT);
-    int sig = 0;
-    sigwait(&s, &sig);
+    sigaddset(&s, SIGUSR1);
+    for (;;)
+    {
+        int sig = 0;
+        sigwait(&s, &sig);
+        if (sig != SIGUSR1)
+            return;
+        on_usr1();
+        std::fflush(stdout);
+    }
 }
+
+unsigned long long Ull(std::uint64_t v) { return static_cast<unsigned long long>(v); }
 
 template <typename Pred>
 bool WaitUntil(Pred p, std::chrono::milliseconds timeout)
@@ -394,7 +458,23 @@ int RunAgent(const Args& a)
         Die(std::string("AgentServer 启动失败: ") + std::strerror(e));
     std::printf("READY\n");
     std::fflush(stdout);
-    WaitForSignal();
+    WaitForSignal(
+        [&]
+        {
+            const AgentRouterStats r = server.router().stats();
+            const ShmServerStats sh = server.shm_stats();
+            std::printf("AGENT-DIAG router received_shm=%llu received_uds=%llu delivered_shm=%llu delivered_uds=%llu bad_envelope=%llu "
+                        "bad_src=%llu stale_drops=%llu invalid_expire=%llu hops_exceeded=%llu no_route=%llu rx_full=%llu "
+                        "rx_full_detached=%llu too_large=%llu send_closed=%llu error_replies=%llu local_nodes=%llu\n",
+                        Ull(r.received_shm), Ull(r.received_uds), Ull(r.delivered_shm), Ull(r.delivered_uds), Ull(r.bad_envelope),
+                        Ull(r.bad_src), Ull(r.stale_drops), Ull(r.invalid_expire), Ull(r.hops_exceeded), Ull(r.no_route),
+                        Ull(r.rx_full), Ull(r.rx_full_detached), Ull(r.too_large), Ull(r.send_closed), Ull(r.error_replies),
+                        Ull(r.local_nodes));
+            std::printf("AGENT-DIAG shm_server opened=%llu closed=%llu open_channels=%llu uds_channels=%llu rejected=%llu "
+                        "detached_channels=%llu protocol_errors=%llu byes=%llu\n",
+                        Ull(sh.opened), Ull(sh.closed), Ull(sh.open_channels), Ull(sh.uds_channels), Ull(sh.rejected),
+                        Ull(sh.detached_channels), Ull(sh.protocol_errors), Ull(sh.byes));
+        });
     return 0;
 }
 
@@ -424,7 +504,13 @@ int RunShmEcho(const Args& a)
         Die(std::string("ShmChannelServer 启动失败: ") + std::strerror(e));
     std::printf("READY\n");
     std::fflush(stdout);
-    WaitForSignal();
+    WaitForSignal(
+        [&]
+        {
+            const ShmServerStats sh = server.stats();
+            std::printf("SHM-ECHO-DIAG echoed=%llu opened=%llu closed=%llu open_channels=%llu uds_channels=%llu\n",
+                        Ull(handler.echoed.load()), Ull(sh.opened), Ull(sh.closed), Ull(sh.open_channels), Ull(sh.uds_channels));
+        });
     return 0;
 }
 
@@ -445,7 +531,7 @@ int RunUdsEcho(const Args& a)
         Die(std::string("UdsServer 启动失败: ") + std::strerror(e));
     std::printf("READY\n");
     std::fflush(stdout);
-    WaitForSignal();
+    WaitForSignal([&] { std::printf("UDS-ECHO-DIAG echoed=%llu\n", Ull(handler.echoed.load())); });
     return 0;
 }
 
@@ -481,6 +567,7 @@ int RunDrive(const Args& a)
     if (group.Start() != 0)
         Die("EventLoopGroup 启动失败");
     std::unique_ptr<IClient> client;
+    AgentClient* agent_client = nullptr; // 只有 agent-* / shm 模式有；STALL 诊断读它的计数
     if (mode == "uds")
     {
         const auto ep = UdsEndpoint::Parse(a.Get("listen"));
@@ -497,7 +584,9 @@ int RunDrive(const Args& a)
             Die("--agent 不是合法端点");
         Args t = a;
         t.kv["transport"] = mode == "agent-uds" ? "uds" : "shm"; // shm 与 agent-shm 都是共享内存
-        client = std::make_unique<AgentClient>(group.LoopAt(0), *ep, ClientOptions(t, kDriverNode, codec), handler);
+        auto ac = std::make_unique<AgentClient>(group.LoopAt(0), *ep, ClientOptions(t, kDriverNode, codec), handler);
+        agent_client = ac.get();
+        client = std::move(ac);
     }
     if (client->Start() != 0)
         Die("客户端启动失败");
@@ -512,14 +601,45 @@ int RunDrive(const Args& a)
     const auto wall0 = std::chrono::steady_clock::now();
     handler.measuring.store(true, std::memory_order_release);
 
+    // 卡住了：先把现场打出来再退出（没有 RESULT）。以前这里直接 Die，脚本又只 grep RESULT，偶发的"驱动没有 RESULT"连是哪一种都看不出来。
+    // 打两样：驱动自己的状态（发了几条、收了几条、第一次错误是什么——inflight = 1 时一次错误就让闭环停下），
+    // 以及给被监视的服务端发 SIGUSR1，让它把自己的计数器打进它的日志（路由器丢了没有、回包发出去没有）。
+    const auto stall = [&](const char* why)
+    {
+        const std::uint64_t idle_ms = (NowNs() - handler.last_reply_ns.load(std::memory_order_relaxed)) / 1'000'000ull;
+        std::fprintf(stderr,
+                     "STALL-DIAG %s mode=%s inflight=%d sends=%llu replies_measured=%llu errors=%llu first_error=%s "
+                     "since_last_reply_ms=%llu connected=%d closed=%d\n",
+                     why, mode.c_str(), inflight, Ull(handler.sends.load()), Ull(handler.Total()), Ull(handler.errors.load()),
+                     handler.DescribeFirstError().c_str(), Ull(idle_ms), handler.connected.load() ? 1 : 0,
+                     handler.closed.load() ? 1 : 0);
+        if (agent_client != nullptr)
+        {
+            const AgentClientStats st = agent_client->stats();
+            const AgentClient::Link link = agent_client->link();
+            std::fprintf(stderr,
+                         "STALL-DIAG client link=%s agent_down=%d attaches=%llu attach_failures=%llu reattaches=%llu "
+                         "agent_down_total=%llu tx_messages=%llu rx_messages=%llu tx_full_drops=%llu tx_too_large=%llu\n",
+                         link == AgentClient::Link::kShm ? "shm" : link == AgentClient::Link::kUds ? "uds" : "none",
+                         agent_client->agent_down() ? 1 : 0, Ull(st.attaches), Ull(st.attach_failures), Ull(st.reattaches),
+                         Ull(st.agent_down_total), Ull(st.tx_messages), Ull(st.rx_messages), Ull(st.tx_full_drops),
+                         Ull(st.tx_too_large));
+        }
+        for (const long pid : watch)
+            if (pid > 0)
+                (void)::kill(static_cast<pid_t>(pid), SIGUSR1);
+        std::this_thread::sleep_for(300ms); // 让服务端把诊断打完（它在自己的日志里，脚本在失败时会显示）
+        Die(std::string("STALL: ") + why);
+    };
+
     // 测量窗口内每 50ms 看一眼有没有卡住（2 秒没有任何回包就是丢了请求，闭环走不下去）。
     while (std::chrono::steady_clock::now() - wall0 < duration)
     {
         std::this_thread::sleep_for(50ms);
         if (handler.closed.load(std::memory_order_acquire))
-            Die("STALL: 连接被关闭");
+            stall("连接被关闭");
         if (NowNs() - handler.last_reply_ns.load(std::memory_order_relaxed) > 2'000'000'000ull)
-            Die("STALL: 2 秒没有回包");
+            stall("2 秒没有回包");
     }
     handler.measuring.store(false, std::memory_order_release);
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
@@ -565,11 +685,13 @@ int RunDrive(const Args& a)
 int main(int argc, char** argv)
 {
     const Args a = ParseArgs(argc, argv);
-    // 先挡住 SIGTERM / SIGINT：之后创建的线程都继承这个掩码，只有 main 里的 sigwait 收信号。
+    // 先挡住 SIGTERM / SIGINT / SIGUSR1：之后创建的线程都继承这个掩码，只有 main 里的 sigwait 收信号
+    // （SIGUSR1 是驱动在 STALL 时发给服务端的"打印你的状态"，不挡住的话默认动作是终止进程）。
     sigset_t s;
     sigemptyset(&s);
     sigaddset(&s, SIGTERM);
     sigaddset(&s, SIGINT);
+    sigaddset(&s, SIGUSR1);
     pthread_sigmask(SIG_BLOCK, &s, nullptr);
     Pin(static_cast<int>(a.GetInt("cpu", -1)));
     if (a.cmd == "agent")

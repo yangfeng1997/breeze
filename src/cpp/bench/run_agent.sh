@@ -63,11 +63,17 @@ run_one() { # rep mode size inflight [rate]
     sleep 0.3
     grep -h '^WAKE' "$dir/srv.log" | sed "s/^WAKE/WAKE rep=$rep mode=$mode size=$size inflight=$inflight rate=$rate/" >>"$RAW.wake"
   fi
+  local srvlog=
+  if [ $rc -ne 0 ] || ! grep -q '^RESULT' <<<"$out"; then
+    srvlog=$(cat "$dir/srv.log" 2>/dev/null) # 目录马上要删：失败时先取出来（驱动 STALL 时会让服务端把自己的计数器打进这里，AGENT-DIAG 行）
+  fi
   kill "$srv" 2>/dev/null
   wait "$srv" 2>/dev/null
   rm -rf "$dir"
   if [ $rc -ne 0 ] || ! grep -q '^RESULT' <<<"$out"; then
     echo "驱动失败(rc=$rc): mode=$mode size=$size inflight=$inflight rate=$rate: $out" >&2
+    echo "--- 服务端日志:" >&2
+    echo "$srvlog" >&2
     return 1
   fi
   grep '^RESULT' <<<"$out" | sed "s/^RESULT/RESULT rep=$rep/" >>"$RAW"
