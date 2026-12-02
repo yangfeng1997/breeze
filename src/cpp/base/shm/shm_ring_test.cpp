@@ -503,7 +503,13 @@ void TestWakeStress(std::uint64_t total, bool tiny_ring, bool slow_consumer)
             ++expect;
             c.Pop();
             if (slow_consumer && expect % 3000 == 0)
+            {
                 std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                // 还没撞过 Full 就多等一会儿：tsan 下生产者慢一个数量级，固定的 3ms 填不满环，结尾"确实走过 Full 重试"的核对就不成立。
+                // 撞过一次就够了；release 下第一次停顿就够，这里不再等。
+                for (int k = 0; k < 200 && ch.tx_control().producer_stats.full_events.Get() == 0; ++k)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
             continue;
         }
         CHECK(st == PeekStatus::kEmpty);

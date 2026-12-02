@@ -71,6 +71,19 @@ struct AgentEnv
     }
     void SetClockOffset(std::chrono::milliseconds ms) { clock_offset_ns.store(ms.count() * 1'000'000); }
 
+    // 路由表只能在路由器所在的 loop 线程上改（route_table.h 的约定，StaticRouteTable 自己不加锁）：同步投递到那个线程执行。
+    // 经任务队列也给 TSan 一个 happens-before：此前直接在主线程改，路由器的线程读到时 tsan 报竞争（socket 上的先后关系它看不到）。
+    template <typename Fn>
+    void OnLoop(Fn&& fn)
+    {
+        (void)group.LoopAt(0).CallSync(
+            [&]
+            {
+                fn();
+                return 0;
+            });
+    }
+
     // 等路由器的统计满足条件（计数在回调里更新，晚于收发）。
     template <typename Pred>
     bool WaitStats(Pred pred, std::chrono::milliseconds timeout = 5s)
@@ -447,7 +460,7 @@ void TestNoRouteAndErrorReplies()
     CHECK(env.router.stats().error_replies == 2);
 
     // Any / Hash / Broadcast 没有实例：同样无路可走（Request 回错误）。服务不存在、服务存在但实例列表是空的，两种都要。
-    env.table.SetInstances(8, {});
+    env.OnLoop([&] { env.table.SetInstances(8, {}); });
     for (const std::uint16_t service : {std::uint16_t{9}, std::uint16_t{8}})
     for (const RouteType rt : {RouteType::kAny, RouteType::kHash, RouteType::kBroadcast})
     {
@@ -662,7 +675,7 @@ void TestLocalWinsOverRemote()
     AgentEnv env;
     ShmApp a(env.ep, kA);
     ShmApp b(env.ep, kB);
-    env.table.SetRemote(kB, ConnectionHandle(0x1234567)); // 一个不会解析到任何连接的句柄
+    env.OnLoop([&] { env.table.SetRemote(kB, ConnectionHandle(0x1234567)); }); // 一个不会解析到任何连接的句柄
     Spec s;
     s.src = kA;
     s.dst = kB;
@@ -727,7 +740,7 @@ void TestRoutingModes()
     ShmApp b(env.ep, kB);
     UdsApp c(env.ep, kC);
     ShmApp d(env.ep, kD);
-    env.table.SetInstances(5, {kD, kB, kC, kB}); // 乱序、重复：内部排序去重 → B C D
+    env.OnLoop([&] { env.table.SetInstances(5, {kD, kB, kC, kB}); }); // 乱序、重复：内部排序去重 → B C D
     std::array<App*, 3> inst{&b, &c, &d};
 
     // Any：轮询。
@@ -943,10 +956,16 @@ void TestRemoteLink()
     TcpClient client(a1.group.LoopAt(0), *actual, TcpClientOptions{}, ReconnectPolicy{}, link1, link_codec);
     CHECK(client.Start() == 0);
     // 路由表：a1 认为 201 / 202 在远端（经这条链路）；a2 认为 App 101 在远端（经它这一端的链路）。
-    // 路由表只能在路由器所在的 loop 线程上改（这里整条链路还没有流量，直接改是安全的）。
-    a1.table.SetRemote(kRemoteApp, link1.WaitHandle());
-    a1.table.SetRemote(202, link1.WaitHandle());
-    a2.table.SetRemote(kA, link2.WaitHandle());
+    // 路由表只能在路由器所在的 loop 线程上改。
+    const ConnectionHandle h1 = link1.WaitHandle();
+    const ConnectionHandle h2 = link2.WaitHandle();
+    a1.OnLoop(
+        [&]
+        {
+            a1.table.SetRemote(kRemoteApp, h1);
+            a1.table.SetRemote(202, h1);
+        });
+    a2.OnLoop([&] { a2.table.SetRemote(kA, h2); });
 
     ShmApp app1(a1.ep, kA);
     UdsApp app2(a2.ep, kRemoteApp);

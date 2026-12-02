@@ -885,27 +885,15 @@ void TestBackoffResetsAfterSuccess()
     CHECK(WaitUntil([&] { return app.Failures().size() >= 5; }));
     CHECK(app.client->stats().last_backoff_ms >= 160); // 20, 40, 80, 160, 200 ……
     Env agent(Ret(), ep, true);
-    std::mutex mu;
-    ConnectionHandle agent_side;
-    agent.uds_events.on_connected = [&](IConnection& c)
-    {
-        const std::lock_guard lk(mu);
-        agent_side = c.handle();
-    };
     CHECK(app.WaitLink(Link::kUds, 10s));
-    CHECK(WaitUntil(
-        [&]
-        {
-            const std::lock_guard lk(mu);
-            return agent_side.valid();
-        }));
-    {
-        const std::lock_guard lk(mu);
-        agent_side.Close(); // Agent 一侧关掉：客户端看到 PeerClosed，按退避重新握手
-    }
+    // 不给 uds_events 挂 on_connected：Env 起来时 IO 线程已经在跑，之后从主线程赋值的 std::function 与它的回调之间没有 happens-before
+    // （tsan 报竞争；回调还会写已经出作用域的栈变量，asan 的 stack-use-after-scope）。EventRecorder 本来就记着每条连接的句柄。
+    const ConnectionHandle agent_side = agent.uds_events.WaitConnected(0, 10s);
+    agent_side.Close(); // Agent 一侧关掉：客户端看到 PeerClosed，按退避重新握手
     CHECK(app.rec.WaitClosed(0, 10s).reason == CloseReason::PeerClosed);
     CHECK(WaitUntil([&] { return app.client->stats().attaches == 2; }, 10s));
     CHECK(app.client->stats().last_backoff_ms == 20); // 第一次（也是唯一一次）重试用的是初始的 20ms
+    CHECK(WaitUntil([&] { return agent.uds_events.connected_count() == 2; }, 10s)); // Agent 一侧也看到第二条连接，之后才收尾
     app.client->Stop();
 }
 
@@ -927,7 +915,19 @@ void TestRapidStopStart()
         }
         // Stop / Start 只是往 IO 线程投任务：先用一个同步任务等它们都执行完，再等新的连接（否则看到的还是旧连接的状态）。
         (void)app.group.PickLoop().CallSync([] { return 0; });
-        CHECK(WaitUntil([&] { return app.rec.connected_count() == 2 && app.client->handle().valid(); }, 10s));
+        // 最终只剩一条活着的连接：连上过的比关掉的多一条。不能要求"一共只连过两次"：主线程一条条往 loop 投 Stop / Start，
+        // loop 在两条任务之间可能先把前一轮握手做完（机器忙时常见），中间多出一条"连上又被关掉"的连接是合法的。
+        const bool settled = WaitUntil(
+            [&]
+            {
+                return app.rec.connected_count() >= 2 && app.rec.connected_count() == app.rec.closed_count() + 1 &&
+                       app.client->handle().valid();
+            },
+            10s);
+        if (!settled)
+            std::fprintf(stderr, "flap 之后没有稳定：connected=%zu closed=%zu link=%d\n", app.rec.connected_count(),
+                         app.rec.closed_count(), static_cast<int>(app.client->link()));
+        CHECK(settled);
         CHECK(app.WaitLink(tr == Transport::kUdsOnly ? Link::kUds : Link::kShm));
         // 最终稳定在一条连接上，业务照常收发。
         const std::size_t base = app.rec.message_count();
