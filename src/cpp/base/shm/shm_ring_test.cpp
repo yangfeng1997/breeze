@@ -690,8 +690,12 @@ void TestWakeLitmus(std::uint64_t rounds)
                 (unsigned long long)rounds,
                 (unsigned long long)slept,
                 (unsigned long long)lost);
+    std::fflush(stdout); // 下面的 CHECK 失败会 abort，不刷的话这行统计（管道里是全缓冲）随进程丢失
     CHECK(lost == 0);
-    CHECK(slept > rounds / 100); // 两种结局都出现过：确实有大量轮次落在竞争窗口附近，不是一边倒
+    // 防空跑：消费者要真的有一批轮次抢在生产者提交之前决定睡，否则这个测试没碰到竞争窗口。这是个下限，不是正确性判据（那是 lost == 0）。
+    // 比例取决于两个线程落在哪两个核上、起跑的先后偏差，一次运行内相对稳定，不同运行之间差一个数量级：
+    // WSL2 上 300 万轮 80 次运行实测 1.2 万～23.7 万（0.4%～8%），空闲与加压都一样；原先的 1%（3 万）切在下尾上，约 16% 的运行失败。
+    CHECK(slept > rounds / 1000);
 }
 
 // 两条环互相独立：Tx 与 Rx 各有自己的标志、eventfd 与游标。
