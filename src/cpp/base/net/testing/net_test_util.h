@@ -186,15 +186,32 @@ inline void WarmUpSanitizerRuntime()
 #endif
 }
 
-// 作用域前后打开的 fd 数与线程数必须相同：没有 fd / 线程泄漏。线程退出到内核回收有一点延迟，所以析构时等一等。
+// 作用域里不能多出 fd / 线程：没有泄漏。线程退出到内核回收有一点延迟，所以两头都要等：
+// - 开头：前一个作用域刚退出的线程可能还没被回收，等计数连续两次相同再记基线，否则结尾它没了、计数反而变少；
+// - 结尾：只在"比基线多"时才算泄漏（变少不可能是本作用域泄漏的），等到不多于基线为止。
+// 浸泡 / 加压下这个误报出现过：shm_channel_test 线程数 4 → 3，等满 10 秒后 abort。
+inline int StableCount(const char* dir)
+{
+    int prev = CountEntries(dir);
+    for (int i = 0; i < 100; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const int now = CountEntries(dir);
+        if (now == prev)
+            return now;
+        prev = now;
+    }
+    return prev;
+}
+
 struct LeakCheck
 {
-    int fds = (WarmUpSanitizerRuntime(), CountEntries("/proc/self/fd"));
-    int threads = CountEntries("/proc/self/task");
+    int fds = (WarmUpSanitizerRuntime(), StableCount("/proc/self/fd"));
+    int threads = StableCount("/proc/self/task");
     ~LeakCheck()
     {
         const bool ok = WaitUntil([&] {
-            return CountEntries("/proc/self/fd") == fds && CountEntries("/proc/self/task") == threads;
+            return CountEntries("/proc/self/fd") <= fds && CountEntries("/proc/self/task") <= threads;
         });
         if (!ok)
         {
